@@ -408,15 +408,54 @@ def test_resumed_without_anything_to_resume(receiver, over):
         "start: resumed, but this call and tap have no unfinished connection"]
 
 
-@pytest.mark.parametrize("resumed", [False, True])
-def test_no_reconnect_after_obeying_the_receivers_stop(receiver, resumed):
+@pytest.mark.parametrize("over", [{}, {"resumed": True}, {"resumed": True, "started_at": "2026-12-02T10:00:09Z"}])
+def test_no_reconnect_after_obeying_the_receivers_stop(receiver, over):
     r = receiver("--stop-after", "0")
     with client(r) as ws:
         ws.send(start_msg())
         ws.recv(timeout=10)
         ws.send(stop_msg("server"))
-    assert run(r, start_msg(resumed=resumed), stop_msg())["violations"] == [
+    assert run(r, start_msg(**over), stop_msg())["violations"] == [
         "start: reconnect after the receiver's stop"]
+
+
+RESTARTED = start_msg(resumed=True, last_seq=41)
+
+
+@pytest.mark.parametrize("messages,expected", [
+    ([RESTARTED, frame(45, flags=1), stop_msg()], []),
+    # the tap may have paused or been held before the receiver restarted
+    ([RESTARTED, event_msg("resume", 500), event_msg("unhold", 600), frame(45, flags=1), stop_msg()], []),
+    ([RESTARTED, event_msg("pause", 500), stop_msg()], []),
+    ([RESTARTED, frame(45), stop_msg()], ["audio: first frame after reconnect without gap flag"]),
+    ([RESTARTED, frame(41, flags=1), stop_msg()], ["audio: seq 41 does not follow last_seq 41"]),
+    ([start_msg(resumed=True, last_seq=-1), stop_msg()], ["start: bad last_seq"]),
+])
+def test_expected_restart_accepts_an_unknown_resumed_tap(receiver, messages, expected):
+    conn = run(receiver("--expect-restart"), *messages)
+    assert conn["violations"] == expected
+    assert conn["claimed_last_seq"] == json.loads(messages[0])["last_seq"]
+
+
+def test_expected_restart_does_not_revive_a_stopped_tap(receiver):
+    r = receiver("--expect-restart")
+    with client(r) as ws:
+        ws.send(start_msg())
+        ws.send(stop_msg())
+    assert run(r, start_msg(resumed=True), stop_msg())["violations"] == [
+        "start: resumed, but this call and tap have no unfinished connection"]
+
+
+LATER = "2026-12-02T10:00:09Z"
+
+
+def test_a_new_start_after_a_server_stop_is_accepted(receiver):
+    r = receiver("--stop-after", "0")
+    with client(r) as ws:
+        ws.send(start_msg())
+        ws.recv(timeout=10)
+        ws.send(stop_msg("server"))
+    assert run(r, start_msg(started_at=LATER), stop_msg())["violations"] == []
 
 
 def test_a_silent_reconnect_while_paused_is_a_violation(receiver):

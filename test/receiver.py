@@ -237,11 +237,15 @@ class Connection:
         key = (str(msg.get("call_uuid")), str(msg.get("tap")))
         tap = self.receiver.taps.get(key)
         if tap is None or tap.stopped:
-            if tap is not None and tap.server_stopped:
+            # After the receiver's stop only a new tap may follow: not resumed, with its own started_at.
+            if tap is not None and tap.server_stopped and (
+                    resumed is True or msg.get("started_at") == tap.started_at):
                 self.violate("start: reconnect after the receiver's stop")
-            elif resumed is True:
+            elif resumed is True and (tap is not None or not self.receiver.args.expect_restart):
                 self.violate("start: resumed, but this call and tap have no unfinished connection")
             tap = self.receiver.taps[key] = Tap(msg.get("started_at"))
+            if resumed is True:  # it may have paused or been held before this process saw it
+                self.first_after_resume, tap.held = True, None
         else:
             self.join(tap, msg)
         self.tap, tap.connection = tap, self
@@ -635,6 +639,8 @@ def parse_args(argv):
     p.add_argument("--client-ca", help="require a client certificate signed by this CA")
     p.add_argument("--token-file", help="require this bearer token (or set RECEIVER_TOKEN)")
     p.add_argument("--insecure", action="store_true", help="plain ws://")
+    p.add_argument("--expect-restart", action="store_true",
+                   help="accept resumed:true for a call this process never saw (the receiver was restarted)")
     p.add_argument("--drachtio", action="store_true", help="serve the audio.drachtio.org compatibility protocol")
     p.add_argument("--rate", type=int, choices=RATES, default=16000, help="WAV rate with --drachtio")
     p.add_argument("--channels", type=int, choices=(1, 2), default=2, help="WAV channels with --drachtio")
