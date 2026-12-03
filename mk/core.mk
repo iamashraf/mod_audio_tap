@@ -28,3 +28,6 @@ unit-in:
 CORE_TESTS := $(patsubst test/unit/%_test.c,%,$(wildcard test/unit/*_test.c))
 
 .PHONY: core-image unit unit-in
+
+# The private header is not in the root Makefile's HDR list.
+mod_audio_tap.so: tap_text.h
