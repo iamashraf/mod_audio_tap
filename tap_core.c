@@ -1,0 +1,314 @@
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * tap_core.c -- config, retry, time and message decisions
+ *
+ */
+
+#include "tap_core.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#define MINUTE_MS 60000
+
+/* Errors are fixed strings that name the parameter: a value could be a token. */
+static int fail(char *err, size_t errlen, const char *why)
+{
+	if (err && errlen) { (void)snprintf(err, errlen, "%s", why); }
+	return -1;
+}
+
+/* A value that fills its buffer may have been cut short by the config reader. */
+static int fits(const char *value, size_t size) { return strnlen(value, size) < size - 1; }
+
+/* Decimal digits only, in lo..hi. Empty takes def. */
+static int number(const char *value, size_t size, int def, long lo, long hi, int *out)
+{
+	long v = 0;
+	size_t i;
+
+	if (!fits(value, size)) { return -1; }
+	if (!value[0]) {
+		*out = def;
+		return 0;
+	}
+	for (i = 0; value[i]; i++) {
+		if (value[i] < '0' || value[i] > '9' || i >= 9) { return -1; }
+		v = v * 10 + (value[i] - '0');
+	}
+	if (v < lo || v > hi) { return -1; }
+	*out = (int)v;
+	return 0;
+}
+
+/* The words FreeSWITCH's switch_true and switch_false accept, pairwise. */
+static const char *const bool_yes[] = {"true", "yes", "on", "enabled", "active", "allow", "1"};
+static const char *const bool_no[] = {"false", "no", "off", "disabled", "inactive", "deny", "0"};
+_Static_assert(sizeof(bool_yes) == sizeof(bool_no), "one loop walks both");
+
+/* Empty takes def. */
+static int boolean(const char *value, size_t size, int def, int *out)
+{
+	size_t i;
+
+	if (!fits(value, size)) { return -1; }
+	if (!value[0]) {
+		*out = def;
+		return 0;
+	}
+	for (i = 0; i < sizeof(bool_yes) / sizeof(*bool_yes); i++) {
+		if (!strcasecmp(value, bool_yes[i])) {
+			*out = 1;
+			return 0;
+		}
+		if (!strcasecmp(value, bool_no[i])) {
+			*out = 0;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+static int text(const char *value, size_t size, char *out, size_t outlen)
+{
+	if (!fits(value, size) || strlen(value) >= outlen) { return -1; }
+	(void)snprintf(out, outlen, "%s", value);
+	return 0;
+}
+
+#define NUM(field, key, def, lo, hi)                                                                                   \
+	(number(raw->field, sizeof(raw->field), def, lo, hi, &out->field) ? fail(err, errlen, "invalid " key) : 0)
+
+static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, size_t errlen)
+{
+	int verify = 1;
+	size_t i;
+
+	memset(out, 0, sizeof(*out));
+	if (err && errlen) { err[0] = '\0'; }
+	if (text(raw->default_url, sizeof(raw->default_url), out->default_url, sizeof(out->default_url))) {
+		return fail(err, errlen, "invalid default-url");
+	}
+	if (!raw->default_subprotocol[0] || !strcmp(raw->default_subprotocol, "audio-tap.v1")) {
+		out->default_subprotocol = TAP_SUB_V1;
+	} else if (!strcmp(raw->default_subprotocol, "audio.drachtio.org")) {
+		out->default_subprotocol = TAP_SUB_DRACHTIO;
+	} else {
+		return fail(err, errlen, "default-subprotocol must be audio-tap.v1 or audio.drachtio.org");
+	}
+	if (boolean(raw->allow_insecure, sizeof(raw->allow_insecure), 0, &out->allow_insecure)) {
+		return fail(err, errlen, "invalid allow-insecure");
+	}
+	/* Turning verification off would need lws flags that skip the certificate or hostname check. */
+	if (boolean(raw->tls_verify, sizeof(raw->tls_verify), 1, &verify) || !verify) {
+		return fail(err, errlen, "tls-verify must be true");
+	}
+	if (text(raw->tls_ca_file, sizeof(raw->tls_ca_file), out->tls_ca_file, sizeof(out->tls_ca_file)) ||
+		text(raw->tls_client_cert, sizeof(raw->tls_client_cert), out->tls_client_cert, sizeof(out->tls_client_cert)) ||
+		text(raw->tls_client_key, sizeof(raw->tls_client_key), out->tls_client_key, sizeof(out->tls_client_key))) {
+		return fail(err, errlen, "a tls file path is too long");
+	}
+	if (!out->tls_client_cert[0] != !out->tls_client_key[0]) {
+		return fail(err, errlen, "tls-client-cert and tls-client-key go together");
+	}
+	if (text(raw->auth_bearer, sizeof(raw->auth_bearer), out->auth_bearer, sizeof(out->auth_bearer))) {
+		return fail(err, errlen, "auth-bearer is too long");
+	}
+	for (i = 0; out->auth_bearer[i]; i++) {
+		/* the token goes into a header line: printable ASCII without spaces, as tap_options.c requires */
+		if ((unsigned char)out->auth_bearer[i] < 0x21 || (unsigned char)out->auth_bearer[i] > 0x7e) {
+			return fail(err, errlen, "auth-bearer has a character a header cannot carry");
+		}
+	}
+	if (NUM(connect_timeout_ms, "connect-timeout-ms", 3000, 100, 60000) ||
+		NUM(ping_interval_s, "ping-interval-s", 15, 1, 3600) || NUM(ping_timeout_s, "ping-timeout-s", 30, 2, 7200) ||
+		NUM(buffer_seconds, "buffer-seconds", 5, 1, 60) || NUM(reconnect_min_ms, "reconnect-min-ms", 250, 50, 60000) ||
+		NUM(reconnect_max_ms, "reconnect-max-ms", 4000, 50, 600000) ||
+		NUM(max_taps, "max-taps", 500, 1, TAP_MAX_TAPS_LIMIT) ||
+		NUM(max_message_bytes, "max-message-bytes", 65536, 256, 1048576)) {
+		return -1;
+	}
+	if (out->ping_timeout_s <= out->ping_interval_s) {
+		return fail(err, errlen, "ping-timeout-s must be above ping-interval-s");
+	}
+	if (out->reconnect_min_ms > out->reconnect_max_ms) {
+		return fail(err, errlen, "reconnect-min-ms must not be above reconnect-max-ms");
+	}
+	return 0;
+}
+
+int tap_conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, size_t errlen)
+{
+	int rc = conf_parse(raw, out, err, errlen);
+
+	/* a failed parse may have copied the token already */
+	if (rc) { explicit_bzero(out, sizeof(*out)); }
+	return rc;
+}
+
+tap_fail_t tap_fail_class(const char *e)
+{
+	/* lib/roles/ws/client-ws.c lws_client_ws_upgrade: "HS: ..." for every refused upgrade, 401 included,
+	 * and for our filter. lib/tls/openssl/openssl-client.c: "tls: ..." and "server's cert ...". A broken
+	 * network gives other texts ("connect failed", "timeout", DNS). */
+	if (!e) { return TAP_FAIL_NETWORK; }
+	if (!strncmp(e, "HS: ", 4) || !strncmp(e, "tls: ", 5) || !strncmp(e, "server's cert", 13)) {
+		return TAP_FAIL_REFUSED;
+	}
+	return TAP_FAIL_NETWORK;
+}
+
+uint32_t tap_backoff_ms(unsigned failures, tap_fail_t cls, uint32_t min_ms, uint32_t max_ms, uint32_t rnd)
+{
+	uint64_t base = min_ms;
+
+	if (cls == TAP_FAIL_REFUSED) {
+		base = max_ms;
+	} else {
+		unsigned i;
+
+		for (i = 1; i < failures && base < max_ms; i++) { base *= 2; }
+		if (base > max_ms) { base = max_ms; }
+	}
+	return (uint32_t)(base / 2 + rnd % (base - base / 2 + 1));
+}
+
+uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap)
+{
+	if (w->count == 0 || (now_ms >= w->start_ms && now_ms - w->start_ms >= MINUTE_MS)) {
+		w->start_ms = now_ms;
+		w->count = 1;
+		return now_ms;
+	}
+	if (w->count < cap) {
+		w->count++;
+		return now_ms > w->start_ms ? now_ms : w->start_ms;
+	}
+	w->start_ms += MINUTE_MS;
+	w->count = 1;
+	return w->start_ms;
+}
+
+uint32_t tap_rand(uint64_t *state)
+{
+	uint64_t x = *state ? *state : 0x9e3779b97f4a7c15ULL;
+
+	x ^= x >> 12;
+	x ^= x << 25;
+	x ^= x >> 27;
+	*state = x;
+	return (uint32_t)((x * 0x2545f4914f6cdd1dULL) >> 32);
+}
+
+int tap_rfc3339(int64_t unix_us, char *out, size_t len)
+{
+	time_t secs;
+	struct tm tm;
+	int n;
+
+	if (unix_us < 0) { return -1; }
+	secs = (time_t)(unix_us / 1000000);
+	if (!gmtime_r(&secs, &tm)) { return -1; }
+	n = snprintf(out, len, "%04d-%02d-%02dT%02d:%02d:%02d.%06dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				 tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(unix_us % 1000000));
+	return n > 0 && (size_t)n < len ? 0 : -1;
+}
+
+int tap_mix_layout(tap_mix_t mix, const char *layout[2])
+{
+	layout[1] = NULL;
+	switch (mix) {
+	case TAP_MIX_STEREO:
+		layout[0] = "caller";
+		layout[1] = "agent";
+		return 2;
+	case TAP_MIX_MONO_CALLER:
+		layout[0] = "caller";
+		return 1;
+	case TAP_MIX_MONO_AGENT:
+		layout[0] = "agent";
+		return 1;
+	case TAP_MIX_MIXED:
+	default:
+		layout[0] = "mixed";
+		return 1;
+	}
+}
+
+size_t tap_frame_bytes(int rate, int channels)
+{
+	return rate > 0 && channels > 0 ? (size_t)rate / (1000 / TAP_FRAME_MS) * (size_t)channels * 2 : 0;
+}
+
+int tap_dtmf_digit_ok(char c) { return c && strchr("0123456789ABCD*#", c) != NULL; }
+
+void tap_rx_init(tap_rx_t *rx, size_t max)
+{
+	memset(rx, 0, sizeof(*rx));
+	rx->max = max;
+}
+
+int tap_rx_add(tap_rx_t *rx, const void *data, size_t n, int final)
+{
+	int result;
+
+	if (rx->done) {
+		rx->len = 0;
+		rx->done = 0;
+	}
+	if (!rx->refused && !rx->buf) {
+		rx->buf = malloc(rx->max + 1);
+		if (!rx->buf) { rx->refused = TAP_RX_NOMEM; }
+	}
+	if (!rx->refused) {
+		if (n > rx->max - rx->len) {
+			rx->refused = TAP_RX_TOO_BIG;
+		} else {
+			memcpy(rx->buf + rx->len, data, n);
+			rx->len += n;
+			rx->buf[rx->len] = '\0';
+		}
+	}
+	if (!final) { return TAP_RX_MORE; }
+	result = rx->refused ? rx->refused : TAP_RX_DONE;
+	rx->refused = 0;
+	if (result == TAP_RX_DONE) {
+		rx->done = 1;
+	} else {
+		rx->len = 0;
+	}
+	return result;
+}
+
+void tap_rx_free(tap_rx_t *rx)
+{
+	free(rx->buf);
+	rx->buf = NULL;
+	rx->len = 0;
+}
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

@@ -1,0 +1,248 @@
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * core_test.c -- tests for tap_core.c
+ *
+ */
+
+#include "tap_core.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SET(raw, field, value) (void)snprintf((raw).field, sizeof((raw).field), "%s", value)
+
+static int parse(const tap_conf_raw_t *raw, tap_conf_t *c)
+{
+	char err[128] = "";
+	int rc = tap_conf_parse(raw, c, err, sizeof(err));
+
+	assert(rc == 0 ? err[0] == '\0' : err[0] != '\0');
+	return rc;
+}
+
+static void test_conf_defaults(void)
+{
+	tap_conf_raw_t raw;
+	tap_conf_t c;
+
+	memset(&raw, 0, sizeof(raw));
+	assert(parse(&raw, &c) == 0);
+	assert(c.default_url[0] == '\0' && c.default_subprotocol == TAP_SUB_V1 && !c.allow_insecure);
+	assert(c.connect_timeout_ms == 3000 && c.ping_interval_s == 15 && c.ping_timeout_s == 30);
+	assert(c.buffer_seconds == 5 && c.reconnect_min_ms == 250 && c.reconnect_max_ms == 4000);
+	assert(c.max_taps == 500 && c.max_message_bytes == 65536);
+	assert(!c.tls_ca_file[0] && !c.tls_client_cert[0] && !c.auth_bearer[0]);
+}
+
+static void test_conf_values(void)
+{
+	tap_conf_raw_t raw;
+	tap_conf_t c;
+
+	memset(&raw, 0, sizeof(raw));
+	SET(raw, default_url, "wss://rx.example:9443/tap");
+	SET(raw, default_subprotocol, "audio.drachtio.org");
+	SET(raw, allow_insecure, "true");
+	SET(raw, tls_verify, "true");
+	SET(raw, tls_ca_file, "/etc/ca.pem");
+	SET(raw, tls_client_cert, "/etc/c.pem");
+	SET(raw, tls_client_key, "/etc/c.key");
+	SET(raw, auth_bearer, "s3cr3t-token");
+	SET(raw, ping_interval_s, "5");
+	SET(raw, ping_timeout_s, "6");
+	SET(raw, reconnect_min_ms, "100");
+	SET(raw, reconnect_max_ms, "100");
+	SET(raw, max_taps, "10000");
+	assert(parse(&raw, &c) == 0);
+	assert(!strcmp(c.default_url, "wss://rx.example:9443/tap") && c.default_subprotocol == TAP_SUB_DRACHTIO);
+	assert(c.allow_insecure && !strcmp(c.tls_client_key, "/etc/c.key") && !strcmp(c.auth_bearer, "s3cr3t-token"));
+	assert(c.ping_interval_s == 5 && c.ping_timeout_s == 6 && c.reconnect_max_ms == 100 && c.max_taps == 10000);
+}
+
+/* Each row breaks one rule. */
+#define ROW(field, value) {offsetof(tap_conf_raw_t, field), sizeof(((tap_conf_raw_t *)0)->field), value}
+static const struct {
+	size_t off, size;
+	const char *value;
+} refused_rows[] = {
+	ROW(tls_verify, "false"),		  ROW(tls_verify, "no"),
+	ROW(allow_insecure, "maybe"),	  ROW(default_subprotocol, "audio-tap.v2"),
+	ROW(connect_timeout_ms, "0"),	  ROW(connect_timeout_ms, "12x"),
+	ROW(connect_timeout_ms, "-5"),	  ROW(connect_timeout_ms, " 300"),
+	ROW(ping_interval_s, "30"),										 /* not below the default timeout */
+	ROW(buffer_seconds, "61"),		  ROW(reconnect_min_ms, "5000"), /* above the default max */
+	ROW(max_taps, "10001"),			  ROW(max_message_bytes, "100"),
+	ROW(max_taps, "999999999999999"),									  /* fills the buffer: may have been cut */
+	ROW(auth_bearer, "has space"),	  ROW(tls_client_cert, "/etc/c.pem"), /* without the key */
+};
+#undef ROW
+
+static void test_conf_refused(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(refused_rows) / sizeof(*refused_rows); i++) {
+		tap_conf_raw_t raw;
+		tap_conf_t c;
+		char err[128] = "";
+
+		memset(&raw, 0, sizeof(raw));
+		(void)snprintf((char *)&raw + refused_rows[i].off, refused_rows[i].size, "%s", refused_rows[i].value);
+		assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1);
+		/* the reason names the parameter, never the value */
+		assert(err[0] && !strstr(err, refused_rows[i].value));
+	}
+}
+
+static void test_conf_too_long(void)
+{
+	tap_conf_raw_t raw;
+	tap_conf_t c;
+
+	memset(&raw, 0, sizeof(raw));
+	memset(raw.tls_ca_file, 'a', sizeof(raw.tls_ca_file) - 1);
+	assert(parse(&raw, &c) == -1);
+	memset(&raw, 0, sizeof(raw));
+	memset(raw.auth_bearer, 'a', sizeof(raw.auth_bearer) - 2); /* exactly TAP_BEARER_MAX */
+	assert(parse(&raw, &c) == 0 && strlen(c.auth_bearer) == TAP_BEARER_MAX);
+}
+
+static void test_fail_class(void)
+{
+	assert(tap_fail_class("HS: ws upgrade unauthorized") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("HS: ws upgrade response not 101") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("HS: Rejected by filter cb") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("HS: PROTOCOL malformed") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("tls: error:0A000086:SSL routines::certificate verify failed") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("server's cert didn't look good, tls=invalidca X509_V_ERR = 19") == TAP_FAIL_REFUSED);
+	assert(tap_fail_class("connect failed") == TAP_FAIL_NETWORK);
+	assert(tap_fail_class("timeout") == TAP_FAIL_NETWORK);
+	assert(tap_fail_class("") == TAP_FAIL_NETWORK);
+	assert(tap_fail_class(NULL) == TAP_FAIL_NETWORK);
+}
+
+static void test_backoff(void)
+{
+	unsigned f;
+
+	/* upper half jittered: base 250 gives 125..250 */
+	assert(tap_backoff_ms(1, TAP_FAIL_NETWORK, 250, 4000, 0) == 125);
+	assert(tap_backoff_ms(1, TAP_FAIL_NETWORK, 250, 4000, 125) == 250);
+	assert(tap_backoff_ms(1, TAP_FAIL_NETWORK, 250, 4000, 126) == 125);
+	assert(tap_backoff_ms(2, TAP_FAIL_NETWORK, 250, 4000, 0) == 250);
+	assert(tap_backoff_ms(5, TAP_FAIL_NETWORK, 250, 4000, 0) == 2000);
+	for (f = 6; f < 200; f++) { assert(tap_backoff_ms(f, TAP_FAIL_NETWORK, 250, 4000, 0xffffffffu) <= 4000); }
+	assert(tap_backoff_ms(1000, TAP_FAIL_NETWORK, 250, 4000, 0) == 2000);
+	/* refused: max at once */
+	assert(tap_backoff_ms(1, TAP_FAIL_REFUSED, 250, 4000, 0) == 2000);
+	assert(tap_backoff_ms(0, TAP_FAIL_NETWORK, 250, 4000, 0) == 125);
+}
+
+static void test_window(void)
+{
+	tap_window_t w = {0, 0};
+	unsigned i;
+
+	for (i = 0; i < 3; i++) { assert(tap_window_admit(&w, 1000 + i, 3) == 1000 + i); }
+	/* the fourth waits for the window that started at 1000 to end */
+	assert(tap_window_admit(&w, 1010, 3) == 61000);
+	assert(tap_window_admit(&w, 61000, 3) == 61000);
+	assert(tap_window_admit(&w, 200000, 3) == 200000);
+}
+
+static void test_rand(void)
+{
+	uint64_t s = 0;
+	uint32_t a = tap_rand(&s), b = tap_rand(&s);
+
+	assert(a != b && s != 0);
+}
+
+static void test_rfc3339(void)
+{
+	char out[40];
+
+	assert(tap_rfc3339(0, out, sizeof(out)) == 0 && !strcmp(out, "1970-01-01T00:00:00.000000Z"));
+	assert(tap_rfc3339(1796205600123456LL, out, sizeof(out)) == 0 && !strcmp(out, "2026-12-02T10:00:00.123456Z"));
+	assert(tap_rfc3339(0, out, 10) == -1);
+	assert(tap_rfc3339(-1, out, sizeof(out)) == -1);
+}
+
+static void test_layout(void)
+{
+	const char *l[2] = {NULL, NULL};
+
+	assert(tap_mix_layout(TAP_MIX_STEREO, l) == 2 && !strcmp(l[0], "caller") && !strcmp(l[1], "agent"));
+	assert(tap_mix_layout(TAP_MIX_MONO_CALLER, l) == 1 && !strcmp(l[0], "caller"));
+	assert(tap_mix_layout(TAP_MIX_MONO_AGENT, l) == 1 && !strcmp(l[0], "agent"));
+	assert(tap_mix_layout(TAP_MIX_MIXED, l) == 1 && !strcmp(l[0], "mixed"));
+	assert(tap_frame_bytes(16000, 2) == 1280 && tap_frame_bytes(8000, 1) == 320 && tap_frame_bytes(48000, 2) == 3840);
+}
+
+static void test_dtmf(void)
+{
+	const char *ok = "0123456789ABCD*#";
+
+	for (; *ok; ok++) { assert(tap_dtmf_digit_ok(*ok)); }
+	assert(!tap_dtmf_digit_ok('a') && !tap_dtmf_digit_ok('w') && !tap_dtmf_digit_ok('\0') && !tap_dtmf_digit_ok('F'));
+}
+
+static void test_rx(void)
+{
+	tap_rx_t rx;
+
+	tap_rx_init(&rx, 8);
+	assert(tap_rx_add(&rx, "{\"a\"", 4, 0) == TAP_RX_MORE);
+	assert(tap_rx_add(&rx, ":1}", 3, 1) == TAP_RX_DONE && rx.len == 7 && !strcmp(rx.buf, "{\"a\":1}"));
+	/* exactly max */
+	assert(tap_rx_add(&rx, "12345678", 8, 1) == TAP_RX_DONE && rx.len == 8);
+	/* over max across fragments: refused at the final one, and the next message starts clean */
+	assert(tap_rx_add(&rx, "12345", 5, 0) == TAP_RX_MORE);
+	assert(tap_rx_add(&rx, "6789", 4, 0) == TAP_RX_MORE);
+	assert(tap_rx_add(&rx, "x", 1, 1) == TAP_RX_TOO_BIG);
+	assert(tap_rx_add(&rx, "ok", 2, 1) == TAP_RX_DONE && !strcmp(rx.buf, "ok"));
+	assert(tap_rx_add(&rx, "", 0, 1) == TAP_RX_DONE && rx.len == 0);
+	tap_rx_free(&rx);
+	tap_rx_free(&rx);
+}
+
+int main(void)
+{
+	test_conf_defaults();
+	test_conf_values();
+	test_conf_refused();
+	test_conf_too_long();
+	test_fail_class();
+	test_backoff();
+	test_window();
+	test_rand();
+	test_rfc3339();
+	test_layout();
+	test_dtmf();
+	test_rx();
+	puts("core_test: ok");
+	return 0;
+}
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */
