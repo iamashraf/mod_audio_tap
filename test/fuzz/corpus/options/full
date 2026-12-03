@@ -1,0 +1,1 @@
+{"name":"rec","rate":8000,"mix":"mono-agent","subprotocol":"audio.drachtio.org","metadata":{"id":"a","n":[1,2.5]},"headers":{"X-A":"b"},"auth":{"bearer":"t0ken"}}

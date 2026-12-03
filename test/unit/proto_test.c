@@ -1,17 +1,34 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * proto_test.c -- tests for tap_proto.c
+ *
+ */
+
+#include "tap_json.h"
+#include "tap_proto.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "tap_json.h"
-#include "tap_proto.h"
 
 static void test_header(void)
 {
 	/* The byte example in docs/PROTOCOL.md. */
-	static const uint8_t doc[TAP_HDR_LEN] = { 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x14 };
+	const uint8_t doc[TAP_HDR_LEN] = {1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x14};
 	uint8_t b[TAP_HDR_LEN];
-	tap_hdr_t h = { TAP_PROTO_VERSION, 0, 1, 20 }, out;
+	tap_hdr_t h = {TAP_PROTO_VERSION, 0, 1, 20}, out;
 
 	tap_hdr_encode(b, &h);
 	assert(!memcmp(b, doc, sizeof(doc)));
@@ -65,15 +82,17 @@ static void expect_json(char *got, const char *want)
 
 static void test_start(void)
 {
-	tap_start_t s = { "default", "6f1c", "a84b", "1001", "1000", "2026-12-02T10:00:00Z", "{\"k\":[1,{\"x\":true}]}",
-			  { "caller", "agent" }, 16000, 2, 0, -1 };
+	tap_start_t s = {
+		"default",			 "6f1c", "a84b", "1001", "1000", "2026-12-02T10:00:00Z", "{\"k\":[1,{\"x\":true}]}",
+		{"caller", "agent"}, 16000,	 2,		 0,		 -1};
 	char *m;
 
 	expect_json(tap_msg_start(&s),
-		    "{\"type\":\"start\",\"version\":1,\"tap\":\"default\",\"call_uuid\":\"6f1c\",\"sip_call_id\":\"a84b\","
-		    "\"caller\":\"1001\",\"callee\":\"1000\",\"started_at\":\"2026-12-02T10:00:00Z\",\"format\":{\"encoding\":\"L16\","
-		    "\"rate\":16000,\"channels\":2,\"layout\":[\"caller\",\"agent\"],\"frame_ms\":20},\"resumed\":false,"
-		    "\"last_seq\":null,\"metadata\":{\"k\":[1,{\"x\":true}]}}");
+				"{\"type\":\"start\",\"version\":1,\"tap\":\"default\",\"call_uuid\":\"6f1c\",\"sip_call_id\":\"a84b\","
+				"\"caller\":\"1001\",\"callee\":\"1000\",\"started_at\":\"2026-12-02T10:00:00Z\",\"format\":{"
+				"\"encoding\":\"L16\","
+				"\"rate\":16000,\"channels\":2,\"layout\":[\"caller\",\"agent\"],\"frame_ms\":20},\"resumed\":false,"
+				"\"last_seq\":null,\"metadata\":{\"k\":[1,{\"x\":true}]}}");
 
 	s.resumed = 1;
 	s.last_seq = 4294967295LL;
@@ -86,11 +105,13 @@ static void test_start(void)
 	s.caller = "a\"\\\n\xff\xc0\xaf\xed\xa0\x80z\xc3\xa9\xf0\x9f\x98\x80\xe2\x82";
 	m = tap_msg_start(&s);
 	assert(m && strstr(m, "\"last_seq\":4294967295"));
-	expect_json(m,
-		    "{\"type\":\"start\",\"version\":1,\"tap\":\"default\",\"call_uuid\":\"6f1c\",\"sip_call_id\":\"\","
-		    "\"caller\":\"a\\\"\\\\\\n\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\\ufffdz\\u00e9\\ud83d\\ude00\\ufffd\\ufffd\","
-		    "\"callee\":\"1000\",\"started_at\":\"2026-12-02T10:00:00Z\",\"format\":{\"encoding\":\"L16\",\"rate\":16000,"
-		    "\"channels\":1,\"layout\":[\"mixed\"],\"frame_ms\":20},\"resumed\":true,\"last_seq\":4294967295,\"metadata\":{}}");
+	expect_json(
+		m,
+		"{\"type\":\"start\",\"version\":1,\"tap\":\"default\",\"call_uuid\":\"6f1c\",\"sip_call_id\":\"\","
+		"\"caller\":\"a\\\"\\\\\\n\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\\ufffdz\\u00e9\\ud83d\\ude00\\ufffd\\ufffd\","
+		"\"callee\":\"1000\",\"started_at\":\"2026-12-02T10:00:00Z\",\"format\":{\"encoding\":\"L16\",\"rate\":16000,"
+		"\"channels\":1,\"layout\":[\"mixed\"],\"frame_ms\":20},\"resumed\":true,\"last_seq\":4294967295,\"metadata\":{"
+		"}}");
 
 	s.metadata_json = "[1]";
 	assert(tap_msg_start(&s) == NULL);
@@ -117,7 +138,7 @@ static void test_event_stop(void)
 
 	expect_json(tap_msg_event("pause", 5120, NULL), "{\"type\":\"event\",\"event\":\"pause\",\"ts_ms\":5120}");
 	expect_json(tap_msg_event("dtmf", 7300, "{\"digit\":\"5\",\"duration_ms\":160}"),
-		    "{\"type\":\"event\",\"event\":\"dtmf\",\"ts_ms\":7300,\"digit\":\"5\",\"duration_ms\":160}");
+				"{\"type\":\"event\",\"event\":\"dtmf\",\"ts_ms\":7300,\"digit\":\"5\",\"duration_ms\":160}");
 	/* Above 2^53 a double would round, so the digits must be written exactly. */
 	m = tap_msg_event("hold", UINT64_MAX, "");
 	assert(m && strstr(m, "\"ts_ms\":18446744073709551615"));
@@ -131,7 +152,7 @@ static void test_event_stop(void)
 	assert(tap_msg_event("dtmf", 0, "{\"ts_ms\":1}") == NULL);
 
 	expect_json(tap_msg_stop("hangup", 1500, 0),
-		    "{\"type\":\"stop\",\"reason\":\"hangup\",\"frames_sent\":1500,\"frames_dropped\":0}");
+				"{\"type\":\"stop\",\"reason\":\"hangup\",\"frames_sent\":1500,\"frames_dropped\":0}");
 	m = tap_msg_stop(NULL, UINT64_MAX, 9007199254740993ull);
 	assert(m && strstr(m, "18446744073709551615") && strstr(m, "9007199254740993"));
 	free(m);
@@ -162,7 +183,8 @@ static void test_server(void)
 	assert(srv("{\"type\":\"STOP\"}", r, sizeof(r)) == TAP_SRV_OTHER);
 
 	/* reason goes into logs and events: no control bytes, no cut UTF-8 */
-	assert(srv("{\"type\":\"stop\",\"reason\":\"a\\r\\nb\\u007f\"}", r, sizeof(r)) == TAP_SRV_STOP && !strcmp(r, "a??b?"));
+	assert(srv("{\"type\":\"stop\",\"reason\":\"a\\r\\nb\\u007f\"}", r, sizeof(r)) == TAP_SRV_STOP &&
+		   !strcmp(r, "a??b?"));
 	assert(srv("{\"type\":\"stop\",\"reason\":\"ab\\u00e9\"}", r, 4) == TAP_SRV_STOP && !strcmp(r, "ab"));
 	assert(srv("{\"type\":\"stop\",\"reason\":\"abcdef\"}", r, 4) == TAP_SRV_STOP && !strcmp(r, "abc"));
 	assert(srv("{\"type\":\"stop\",\"reason\":\"abc\"}", NULL, 0) == TAP_SRV_STOP);
@@ -187,7 +209,7 @@ static void test_server(void)
 	assert(srv("{\"type\":\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\\\"{\"}", r, sizeof(r)) == TAP_SRV_OTHER);
 
 	/* nesting is capped: the parser is recursive and runs on a service thread */
-	i = (size_t) snprintf(deep, sizeof(deep), "{\"type\":\"x\",\"a\":");
+	i = (size_t)snprintf(deep, sizeof(deep), "{\"type\":\"x\",\"a\":");
 	memset(deep + i, '[', 40);
 	memset(deep + i + 40, ']', 40);
 	deep[i + 80] = '}';
@@ -209,3 +231,14 @@ int main(void)
 	puts("proto tests passed");
 	return 0;
 }
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

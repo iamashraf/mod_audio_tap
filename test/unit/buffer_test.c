@@ -1,11 +1,28 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * buffer_test.c -- tests for tap_buffer.c
+ *
+ */
+
+#include "tap_buffer.h"
+#include "tap_proto.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "tap_buffer.h"
-#include "tap_proto.h"
 
 #define FRAME 5 /* odd, so slot padding is exercised */
 
@@ -86,9 +103,7 @@ static void test_fifo_wrap_drop(void)
 	expect(b, 'b', 1, 20, 0);
 
 	/* Fill past capacity several times round the ring: only the newest three stay. */
-	for (i = 0; i < 10; i++) {
-		assert(push(b, (char) ('A' + i), 100 + (uint64_t) i) == (i >= 3));
-	}
+	for (i = 0; i < 10; i++) { assert(push(b, (char)('A' + i), 100 + (uint64_t)i) == (i >= 3)); }
 	assert(tap_buffer_count(b) == 3 && tap_buffer_dropped(b) == 7);
 	expect(b, 'H', 9, 107, TAP_FLAG_GAP);
 	expect(b, 'I', 10, 108, 0);
@@ -125,3 +140,14 @@ int main(void)
 	puts("buffer tests passed");
 	return 0;
 }
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

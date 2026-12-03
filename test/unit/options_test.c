@@ -1,9 +1,26 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * options_test.c -- tests for tap_options.c
+ *
+ */
+
+#include "tap_options.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "tap_options.h"
 
 static tap_options_t o;
 static char err[160];
@@ -20,9 +37,7 @@ static int all_zero(const void *p, size_t n)
 	const unsigned char *b = p;
 
 	while (n--) {
-		if (*b++) {
-			return 0;
-		}
+		if (*b++) { return 0; }
 	}
 	return 1;
 }
@@ -38,7 +53,7 @@ static void bad(const char *json)
 
 static void test_defaults(void)
 {
-	const char *empty[] = { NULL, "", "{}" };
+	const char *empty[] = {NULL, "", "{}"};
 	size_t i;
 
 	for (i = 0; i < 3; i++) {
@@ -52,8 +67,8 @@ static void test_defaults(void)
 static void test_fields(void)
 {
 	assert(parse("{\"name\":\"a_B.9-\",\"rate\":8000,\"mix\":\"mono-caller\",\"subprotocol\":\"audio.drachtio.org\","
-		     "\"metadata\":{\"id\":\"x\",\"n\":[1.5,-3]},\"headers\":{\"X-One\":\"v 1\\t2\",\"Cookie\":\"\"},"
-		     "\"auth\":{\"bearer\":\"tok.en-123=\"}}") == 0);
+				 "\"metadata\":{\"id\":\"x\",\"n\":[1.5,-3]},\"headers\":{\"X-One\":\"v 1\\t2\",\"Cookie\":\"\"},"
+				 "\"auth\":{\"bearer\":\"tok.en-123=\"}}") == 0);
 	assert(!strcmp(o.name, "a_B.9-") && o.rate == 8000 && o.mix == TAP_MIX_MONO_CALLER);
 	assert(o.subprotocol == TAP_SUB_DRACHTIO && o.subprotocol_set);
 	assert(!strcmp(o.metadata_json, "{\"id\":\"x\",\"n\":[1.5,-3]}"));
@@ -133,17 +148,17 @@ static void test_rejects(void)
 /* {"<outer>":{"<key>":"<n bytes of x>"}} */
 static int sized(const char *outer, const char *key, size_t n)
 {
-	static char json[TAP_OPTIONS_MAX + 64];
+	char json[TAP_OPTIONS_MAX + 64];
 	int at = snprintf(json, sizeof(json), "{\"%s\":{\"%s\":\"", outer, key);
 
 	memset(json + at, 'x', n);
-	snprintf(json + at + n, sizeof(json) - (size_t) at - n, "\"}}");
+	snprintf(json + at + n, sizeof(json) - (size_t)at - n, "\"}}");
 	return parse(json);
 }
 
 static void test_limits(void)
 {
-	static char json[TAP_OPTIONS_MAX + 64];
+	char json[TAP_OPTIONS_MAX + 64];
 	char key[TAP_HNAME_MAX + 2];
 	size_t at, i, n;
 
@@ -159,15 +174,17 @@ static void test_limits(void)
 	key[TAP_HNAME_MAX + 1] = '\0';
 	assert(sized("headers", key, 1) == -1);
 
-	snprintf(json, sizeof(json), "{\"name\":\"%.*s\"}", TAP_NAME_MAX, "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
+	snprintf(json, sizeof(json), "{\"name\":\"%.*s\"}", TAP_NAME_MAX,
+			 "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
 	assert(parse(json) == 0 && strlen(o.name) == TAP_NAME_MAX);
-	snprintf(json, sizeof(json), "{\"name\":\"%.*s\"}", TAP_NAME_MAX + 1, "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
+	snprintf(json, sizeof(json), "{\"name\":\"%.*s\"}", TAP_NAME_MAX + 1,
+			 "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
 	assert(parse(json) == -1);
 
 	for (n = TAP_HEADERS_MAX; n <= TAP_HEADERS_MAX + 1; n++) {
-		at = (size_t) snprintf(json, sizeof(json), "{\"headers\":{");
+		at = (size_t)snprintf(json, sizeof(json), "{\"headers\":{");
 		for (i = 0; i < n; i++) {
-			at += (size_t) snprintf(json + at, sizeof(json) - at, "%s\"H%zu\":\"v\"", i ? "," : "", i);
+			at += (size_t)snprintf(json + at, sizeof(json) - at, "%s\"H%zu\":\"v\"", i ? "," : "", i);
 		}
 		snprintf(json + at, sizeof(json) - at, "}}");
 		assert(parse(json) == (n > TAP_HEADERS_MAX ? -1 : 0));
@@ -205,16 +222,48 @@ static int url(const char *s)
 static void test_url(void)
 {
 	const char *good_not[] = {
-		"", "http://h", "WS://h", "ws:/h", "ws//h", "ws://", "ws:///p", "wss://:443/", "ws://h:", "ws://h:0",
-		"ws://h:65536", "ws://h:99999999999999999999", "ws://h:+80", "ws://h:-1", "ws://h:8a", "ws://u@h/",
-		"ws://u:p@h/", "ws://@h/", "ws://h/#f", "ws://h#f", "ws://h /", " ws://h", "ws://h/a b", "ws://h/\r\nX: 1",
-		"ws://h/\t", "ws://h/\x7f", "ws://h/\xc3\xa9", "ws://h\\@e/", "ws://h%41/", "ws://[::1", "ws://[]/",
-		"ws://[::1]x/", "ws://[zz]/", "ws://[fe80::1%25eth0]/", "ws://::1/", "ws://[1.2.3.4]/",
+		"",
+		"http://h",
+		"WS://h",
+		"ws:/h",
+		"ws//h",
+		"ws://",
+		"ws:///p",
+		"wss://:443/",
+		"ws://h:",
+		"ws://h:0",
+		"ws://h:65536",
+		"ws://h:99999999999999999999",
+		"ws://h:+80",
+		"ws://h:-1",
+		"ws://h:8a",
+		"ws://u@h/",
+		"ws://u:p@h/",
+		"ws://@h/",
+		"ws://h/#f",
+		"ws://h#f",
+		"ws://h /",
+		" ws://h",
+		"ws://h/a b",
+		"ws://h/\r\nX: 1",
+		"ws://h/\t",
+		"ws://h/\x7f",
+		"ws://h/\xc3\xa9",
+		"ws://h\\@e/",
+		"ws://h%41/",
+		"ws://[::1",
+		"ws://[]/",
+		"ws://[::1]x/",
+		"ws://[zz]/",
+		"ws://[fe80::1%25eth0]/",
+		"ws://::1/",
+		"ws://[1.2.3.4]/",
 	};
 	char long_url[TAP_URL_MAX + 2];
 	size_t i;
 
-	assert(url("ws://example.com") == 0 && !u.tls && u.port == 80 && !strcmp(u.host, "example.com") && !strcmp(u.path, "/"));
+	assert(url("ws://example.com") == 0 && !u.tls && u.port == 80 && !strcmp(u.host, "example.com") &&
+		   !strcmp(u.path, "/"));
 	assert(url("wss://10.0.0.1/") == 0 && u.tls && u.port == 443 && !strcmp(u.host, "10.0.0.1"));
 	assert(url("wss://a-b_c.d:8443/x/y?t=1&e=a@b") == 0 && u.port == 8443 && !strcmp(u.path, "/x/y?t=1&e=a@b"));
 	assert(url("ws://h?q=/") == 0 && !strcmp(u.path, "/?q=/"));
@@ -306,3 +355,14 @@ int main(void)
 	puts("options tests passed");
 	return 0;
 }
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

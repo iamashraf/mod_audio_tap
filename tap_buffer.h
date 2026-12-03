@@ -1,5 +1,27 @@
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * tap_buffer.h -- ring of audio frames
+ *
+ */
+
 /* Bounded drop-oldest ring of fixed-size audio frames. Not thread safe: caller locks.
- * Never allocates; the caller owns the memory. */
+ * Never allocates; the caller owns the memory.
+ *
+ * Threads: one lock around every call on a ring, the two counters included. push and pop only copy
+ * one frame, so the lock is held for a bounded time. Rings are independent of each other.
+ * Memory: nothing to destroy. The ring ends when the caller releases mem. */
 #ifndef TAP_BUFFER_H
 #define TAP_BUFFER_H
 #include <stddef.h>
@@ -21,3 +43,14 @@ void tap_buffer_mark_gap(tap_buffer_t *b);
 size_t tap_buffer_count(const tap_buffer_t *b);
 uint64_t tap_buffer_dropped(const tap_buffer_t *b);
 #endif
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */
