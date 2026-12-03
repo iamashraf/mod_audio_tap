@@ -44,7 +44,7 @@ SMALL_RCVBUF = 8192      # so a stalled or slow receiver pushes back on the clie
 FRAME_MS = 20            # one seq step is at least this much of ts_ms
 # After these the client is entitled to give up on the connection in any way it likes.
 DEAD_PEER_FAULTS = ("no-pong", "stall", "drop")
-ANNOUNCE = "reconnect while paused: pause or resume event not sent right after start"
+ANNOUNCE = "reconnect after a pause: pause or resume event not sent right after start"
 
 
 def is_uint(value, bits=64):
@@ -79,10 +79,13 @@ class Tap:
         self.started_at = started_at
         self.connection = None
         self.stopped = False
+        self.server_stopped = False
+        self.latest = None     # (event, ts_ms) of the latest pause or resume
+        self.event_ts = 0      # highest ts_ms of any event
         self.last_seq = self.last_ts = None
         self.pause_ts = None   # ts_ms of the open pause, None when not paused
         self.pauses = []       # closed (pause ts_ms, resume ts_ms) windows, the latest MAX_LISTED
-        self.resume_ts = None  # set until the first frame captured after a resume arrives
+        self.owed = []         # resume ts_ms values still waiting for their gap-flagged frame
         self.held = False      # None after a reconnect: hold changes may have been lost
 
     def captured_while_paused(self, ts_ms):
@@ -102,6 +105,7 @@ class Connection:
         self.tap = None
         self.first_after_resume = False  # the next message is the first one after a resumed start
         self.must_announce = False
+        self.event_floor = 0   # no new event may be older than this one from an earlier connection
         self.sent_stop = False
         cert = ws.transport.get_extra_info("peercert")
         names = dict(pair for rdn in (cert or {}).get("subject", ()) for pair in rdn)
@@ -180,7 +184,7 @@ class Connection:
             self.on_stop(msg)
 
     def announced(self, event):
-        """The first message that matters after a reconnect while paused must be pause or resume."""
+        """The first message that matters after a reconnect of a tap that has paused is pause or resume."""
         if self.must_announce and event not in ("pause", "resume"):
             self.violate(ANNOUNCE)
         self.must_announce = False
@@ -233,6 +237,10 @@ class Connection:
         key = (str(msg.get("call_uuid")), str(msg.get("tap")))
         tap = self.receiver.taps.get(key)
         if tap is None or tap.stopped:
+            if tap is not None and tap.server_stopped:
+                self.violate("start: reconnect after the receiver's stop")
+            elif resumed is True:
+                self.violate("start: resumed, but this call and tap have no unfinished connection")
             tap = self.receiver.taps[key] = Tap(msg.get("started_at"))
         else:
             self.join(tap, msg)
@@ -258,7 +266,8 @@ class Connection:
         elif tap.last_seq is not None and (not is_uint(last_seq, 32) or last_seq < tap.last_seq):
             self.violate(f"start: last_seq {last_seq} is behind received seq {tap.last_seq}")
         self.first_after_resume = True
-        self.must_announce = tap.pause_ts is not None
+        self.must_announce = tap.latest is not None
+        self.event_floor = tap.event_ts
         tap.held = None
 
     def on_event(self, msg):
@@ -280,10 +289,27 @@ class Connection:
         self.announced(event)
         self.first_after_resume = False
         if is_uint(msg.get("ts_ms")):
-            self.change_state(event, msg["ts_ms"], repeated, first)
+            self.on_event_time(event, msg["ts_ms"], repeated, first)
         self.event_count += 1
         if len(self.events) < MAX_LISTED:
             self.events.append(msg)
+
+    def on_event_time(self, event, ts_ms, repeated, first):
+        tap = self.tap
+        if repeated and event in ("pause", "resume"):
+            # The repeat is the latest one sent: the same as seen here, or a newer one that was lost.
+            kind, last = tap.latest
+            if ts_ms < last or (ts_ms == last and (kind, event) == ("resume", "pause")):
+                self.violate(f"event: {event} at ts_ms {ts_ms} is older than the last pause or resume (ts_ms {last})")
+                return
+        elif ts_ms < self.event_floor:
+            self.violate(f"event: ts_ms went back to {ts_ms} after a reconnect (was {self.event_floor})")
+        tap.event_ts = max(tap.event_ts, ts_ms)
+        if event == "pause" and tap.last_ts is not None and ts_ms < tap.last_ts:
+            self.violate(f"event: pause at ts_ms {ts_ms} is before audio already received (ts_ms {tap.last_ts})")
+        if event in ("pause", "resume"):
+            tap.latest = (event, ts_ms)
+        self.change_state(event, ts_ms, repeated, first)
 
     def change_state(self, event, ts_ms, repeated, first):
         """Pause and resume alternate, and so do hold and unhold."""
@@ -298,9 +324,10 @@ class Connection:
         elif event == "resume":
             if tap.pause_ts is not None:
                 tap.pauses = [*tap.pauses[1 - MAX_LISTED:], (tap.pause_ts, ts_ms)]
-                tap.pause_ts, tap.resume_ts = None, ts_ms
+                tap.pause_ts = None
+                tap.owed = [*tap.owed[1 - MAX_LISTED:], ts_ms]
             elif first:  # the pause itself was lost with the old connection
-                tap.resume_ts = ts_ms
+                tap.owed = [*tap.owed[1 - MAX_LISTED:], ts_ms]
             else:
                 self.violate("event: resume while not paused")
         elif event in ("hold", "unhold"):
@@ -322,6 +349,7 @@ class Connection:
             self.violate(f"answered the receiver's stop with reason {str(msg.get('reason'))[:32]!r}, not 'server'")
         self.stop = msg
         self.tap.stopped = True
+        self.tap.server_stopped = self.sent_stop
 
     def on_audio(self, data):
         if self.start is None:
@@ -374,10 +402,10 @@ class Connection:
             self.violate(f"audio: ts_ms advanced too little at seq {seq}")
         if tap.captured_while_paused(ts_ms):
             self.violate(f"audio captured while paused (ts_ms {ts_ms})")
-        elif tap.resume_ts is not None and ts_ms >= tap.resume_ts:
+        elif any(ts_ms >= resume for resume in tap.owed):
             if not gap:
                 self.violate("audio: first frame after resume without gap flag")
-            tap.resume_ts = None
+            tap.owed = [resume for resume in tap.owed if resume > ts_ms]
         tap.last_seq, tap.last_ts = seq, ts_ms
 
     # --- WAV and summary -------------------------------------------------------------------

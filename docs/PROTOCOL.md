@@ -36,6 +36,7 @@ All are JSON objects with `type`.
 
 ## Gaps and reconnects
 - `seq` is assigned per captured frame, so dropped frames leave holes. A hole of k means k * 20 ms of lost audio.
+- `ts_ms` is derived from the captured audio position, not from the time of sending. It advances by at least 20 for each `seq` step.
 - Audio captured while paused is never buffered or sent, and gets no `seq`. `ts_ms` keeps running. Frames captured before the pause may still be in flight.
 - The first frame captured after `resume` has flag bit 0 set. If that frame is dropped, the next one sent carries the flag.
 - After reconnect, `start` has `resumed:true` and `last_seq` = last seq written to the previous connection (null if none). The first audio frame has flag bit 0 set.

@@ -117,8 +117,8 @@ def run(r, *messages, **kw):
     return r.stop()["connections"][-1]
 
 
-def violations(conn):
-    return " | ".join(conn["violations"])
+# run() closes with 1000; a v1 session that never sent stop is flagged for that as well.
+NO_STOP = "closed with 1000 without stop"
 
 
 # --- protocol validation ---------------------------------------------------------------------
@@ -136,28 +136,28 @@ def test_clean_session_is_summarised_and_written_to_wav(receiver):
         assert w.readframes(1) == struct.pack("<hh", 100, 100)
 
 
-@pytest.mark.parametrize("over,expect", [
-    ({"version": 2}, "version"),
-    ({"version": True}, "version"),
-    ({"tap": "a b"}, "tap"),
-    ({"tap": "x" * 65}, "tap"),
-    ({"call_uuid": ""}, "call_uuid"),
-    ({"caller": 5}, "caller"),
-    ({"started_at": "2026-12-02 10:00:00"}, "started_at"),
-    ({"started_at": "2026-13-02T10:00:00Z"}, "started_at"),
-    ({"format": fmt(rate=44100)}, "rate"),
-    ({"format": fmt(rate=[1])}, "rate"),
-    ({"format": fmt(layout=["caller"])}, "layout"),
-    ({"format": fmt(layout=["agent", "caller"])}, "layout"),
-    ({"format": fmt(encoding="PCMU")}, "encoding"),
-    ({"format": fmt(frame_ms=10)}, "frame_ms"),
-    ({"format": "L16"}, "format"),
-    ({"resumed": "no"}, "resumed"),
-    ({"last_seq": 4}, "last_seq"),
-    ({"metadata": []}, "metadata"),
+@pytest.mark.parametrize("over,expected", [
+    ({"version": 2}, "start: version must be 1"),
+    ({"version": True}, "start: version must be 1"),
+    ({"tap": "a b"}, "start: bad tap name"),
+    ({"tap": "x" * 65}, "start: bad tap name"),
+    ({"call_uuid": ""}, "start: bad call_uuid"),
+    ({"caller": 5}, "start: bad caller"),
+    ({"started_at": "2026-12-02 10:00:00"}, "start: started_at is not RFC 3339 UTC"),
+    ({"started_at": "2026-13-02T10:00:00Z"}, "start: started_at is not RFC 3339 UTC"),
+    ({"format": fmt(rate=44100)}, "start: unsupported rate"),
+    ({"format": fmt(rate=[1])}, "start: unsupported rate"),
+    ({"format": fmt(layout=["caller"])}, "start: layout and channels do not match"),
+    ({"format": fmt(layout=["agent", "caller"])}, "start: layout and channels do not match"),
+    ({"format": fmt(encoding="PCMU")}, "start: encoding must be L16"),
+    ({"format": fmt(frame_ms=10)}, "start: frame_ms must be 20"),
+    ({"format": "L16"}, "start: format is not an object"),
+    ({"resumed": "no"}, "start: resumed is not a boolean"),
+    ({"last_seq": 4}, "start: last_seq without resumed"),
+    ({"metadata": []}, "start: metadata is not an object"),
 ])
-def test_bad_start_is_a_violation(receiver, over, expect):
-    assert expect in violations(run(receiver(), start_msg(**over)))
+def test_bad_start_is_a_violation(receiver, over, expected):
+    assert run(receiver(), start_msg(**over))["violations"] == [expected, NO_STOP]
 
 
 BAD_DTMF = ["event: missing digit", "event: missing duration_ms", "event: bad digit", "event: bad duration_ms"]
@@ -193,6 +193,16 @@ BAD_DTMF = ["event: missing digit", "event: missing duration_ms", "event: bad di
     ([start_msg(), frame(0), frame(3, flags=1, ts=59), stop_msg()], ["audio: ts_ms advanced too little at seq 3"]),
     ([start_msg(), stop_msg(), frame(0)], ["message after stop"]),
     ([start_msg(), frame(0), frame(1), stop_msg(sent=1)], ["stop: frames_sent 1 is below the 2 received"]),
+    # a pause older than audio already received means paused audio was sent
+    ([start_msg(), frame(0), frame(1), frame(2), event_msg("pause", 30), stop_msg()],
+     ["event: pause at ts_ms 30 is before audio already received (ts_ms 40)"]),
+    # a later pause and resume do not cancel the gap flag still owed to the earlier resume
+    ([start_msg(), event_msg("pause", 20), event_msg("resume", 100), event_msg("pause", 200),
+      event_msg("resume", 300), frame(0, ts=150), frame(1, flags=1, ts=300), stop_msg()],
+     ["audio: first frame after resume without gap flag"]),
+    ([start_msg(), event_msg("pause", 20), event_msg("resume", 100), event_msg("pause", 200),
+      event_msg("resume", 300), frame(0, flags=1, ts=150), frame(1, ts=300), stop_msg()],
+     ["audio: first frame after resume without gap flag"]),
     # pause, resume and hold alternate
     ([start_msg(), event_msg("pause"), event_msg("pause"), stop_msg()], ["event: pause while paused"]),
     ([start_msg(), event_msg("resume"), stop_msg()], ["event: resume while not paused"]),
@@ -275,14 +285,14 @@ def test_resume_after_reconnect(receiver):
     assert (conn["resumed"], conn["claimed_last_seq"], conn["first_seq"]) == (True, 2, 5)
 
 
-@pytest.mark.parametrize("start,frames,expect", [
-    (start_msg(), [], "resumed"),
-    (start_msg(resumed=True, last_seq=0), [], "last_seq"),
-    (start_msg(resumed=True, last_seq=1), [frame(2)], "gap flag"),
-    (start_msg(resumed=True, last_seq=4), [frame(4, flags=1)], "seq"),
+@pytest.mark.parametrize("start,frames,expected", [
+    (start_msg(), [], "start: reconnect without resumed"),
+    (start_msg(resumed=True, last_seq=0), [], "start: last_seq 0 is behind received seq 1"),
+    (start_msg(resumed=True, last_seq=1), [frame(2)], "audio: first frame after reconnect without gap flag"),
+    (start_msg(resumed=True, last_seq=4), [frame(4, flags=1)], "audio: seq 4 does not follow last_seq 4"),
 ])
-def test_bad_resume(receiver, start, frames, expect):
-    assert expect in violations(reconnect(receiver(), start, *frames))
+def test_bad_resume(receiver, start, frames, expected):
+    assert reconnect(receiver(), start, *frames)["violations"] == [expected, NO_STOP]
 
 
 def test_restart_after_stop_needs_no_resume(receiver):
@@ -300,7 +310,7 @@ def test_a_message_the_receiver_refuses_is_a_violation(receiver):
         ws.send(bytes(70 * 1024))
         with pytest.raises(ConnectionClosed):
             ws.recv(timeout=10)
-    assert "1009" in violations(r.stop()["connections"][0])
+    assert r.stop()["connections"][0]["violations"] == ["receiver refused a message and closed with 1009"]
     assert r.code == 1
 
 
@@ -310,7 +320,7 @@ def test_stop_without_close_1000_is_a_violation(receiver):
         ws.send(start_msg())
         ws.send(stop_msg())
         ws.close(4000)
-    assert "1000" in violations(r.stop()["connections"][0])
+    assert r.stop()["connections"][0]["violations"] == ["closed with 4000 after stop, expected 1000"]
 
 
 def first_connection(r, *messages, start=None):
@@ -322,7 +332,7 @@ def first_connection(r, *messages, start=None):
         ws.socket.shutdown(socket.SHUT_RDWR)
 
 
-ANNOUNCE = "reconnect while paused: pause or resume event not sent right after start"
+ANNOUNCE = "reconnect after a pause: pause or resume event not sent right after start"
 RESUMED = start_msg(resumed=True, last_seq=0)
 
 
@@ -346,6 +356,67 @@ def test_a_resume_the_receiver_already_saw_is_repeated_after_reconnect(receiver)
     r = receiver()
     first_connection(r, event_msg("pause", 20), event_msg("resume", 900), frame(0, flags=1, ts=900))
     assert run(r, RESUMED, event_msg("resume", 900), frame(1, flags=1, ts=920), stop_msg())["violations"] == []
+
+
+def stale(event, ts_ms, last):
+    return f"event: {event} at ts_ms {ts_ms} is older than the last pause or resume (ts_ms {last})"
+
+
+AUDIO_920 = frame(1, flags=1, ts=920)
+
+
+@pytest.mark.parametrize("messages,expected", [
+    ([RESUMED, AUDIO_920, stop_msg()], [ANNOUNCE]),
+    ([RESUMED, event_msg("resume", 800), AUDIO_920, stop_msg()], [stale("resume", 800, 900)]),
+    ([RESUMED, event_msg("pause", 20), AUDIO_920, stop_msg()], [stale("pause", 20, 900)]),
+    ([RESUMED, event_msg("pause", 900), AUDIO_920, stop_msg()], [stale("pause", 900, 900)]),
+])
+def test_a_finished_pause_is_repeated_after_reconnect_too(receiver, messages, expected):
+    r = receiver()
+    first_connection(r, event_msg("pause", 20), event_msg("resume", 900), frame(0, flags=1, ts=900))
+    assert run(r, *messages)["violations"] == expected
+
+
+def test_a_repeated_pause_cannot_move_backwards(receiver):
+    r = receiver()
+    first_connection(r, event_msg("pause", 20))
+    assert run(r, start_msg(resumed=True), event_msg("pause", 10), stop_msg())["violations"] == [
+        stale("pause", 10, 20)]
+
+
+def dtmf(ts_ms):
+    return event_msg("dtmf", ts_ms, digit="5", duration_ms=160)
+
+
+@pytest.mark.parametrize("before,after", [
+    ([dtmf(7000)], [dtmf(10)]),
+    ([event_msg("pause", 20), event_msg("resume", 7000)], [event_msg("resume", 7000), dtmf(10)]),
+])
+def test_the_event_clock_survives_reconnect_without_audio(receiver, before, after):
+    r = receiver()
+    first_connection(r, *before)
+    assert run(r, start_msg(resumed=True), *after, stop_msg())["violations"] == [
+        "event: ts_ms went back to 10 after a reconnect (was 7000)"]
+
+
+@pytest.mark.parametrize("over", [{}, {"call_uuid": "other"}])
+def test_resumed_without_anything_to_resume(receiver, over):
+    r = receiver()
+    if over:
+        first_connection(r)
+    assert run(r, start_msg(resumed=True, **over), stop_msg())["violations"] == [
+        "start: resumed, but this call and tap have no unfinished connection"]
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_no_reconnect_after_obeying_the_receivers_stop(receiver, resumed):
+    r = receiver("--stop-after", "0")
+    with client(r) as ws:
+        ws.send(start_msg())
+        ws.recv(timeout=10)
+        ws.send(stop_msg("server"))
+    assert run(r, start_msg(resumed=resumed), stop_msg())["violations"] == [
+        "start: reconnect after the receiver's stop"]
 
 
 def test_a_silent_reconnect_while_paused_is_a_violation(receiver):
@@ -662,15 +733,16 @@ def test_drachtio_metadata_then_raw_pcm(receiver):
         assert (w.getframerate(), w.getnchannels(), w.getnframes()) == (8000, 1, 320)
 
 
-@pytest.mark.parametrize("messages,expect", [
-    ([b"\x00\x00"], "before metadata"),
-    (["[1]"], "object"),
+@pytest.mark.parametrize("messages,expected", [
+    ([b"\x00\x00"], "audio before metadata"),
+    (["[1]"], "text message is not a JSON object"),
     (["{}", "{}"], "text after metadata"),
-    (["{}", b"\x00\x00\x00"], "length"),
-    (["{}", b""], "length"),
+    (["{}", b"\x00\x00\x00"], "audio: bad length 3"),
+    (["{}", b""], "audio: bad length 0"),
 ])
-def test_drachtio_violations(receiver, messages, expect):
-    assert expect in violations(run(receiver("--drachtio"), *messages, subprotocols=[DRACHTIO]))
+def test_drachtio_violations(receiver, messages, expected):
+    conn = run(receiver("--drachtio"), *messages, subprotocols=[DRACHTIO])
+    assert conn["violations"] == [expected]
 
 
 def test_drachtio_mode_refuses_v1(receiver):
