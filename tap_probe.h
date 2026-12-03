@@ -44,13 +44,13 @@ void tap_probe_end(tap_probe_ctx_t *p, int control);
 /* JSON object for stats; malloc'd */
 char *tap_probe_json(void);
 
-#define TAP_PROBE_DECL(x) tap_probe_ctx_t x
+#define TAP_PROBE_DECL(x) tap_probe_ctx_t x;
 #define TAP_PROBE_T0(v) const uint64_t v = tap_mono_us()
 #define TAP_PROBE_ADD(p, f, t0) ((p)->acc.f += tap_mono_us() - (t0))
 #define TAP_PROBE_BEGIN(p) tap_probe_begin(p)
 #define TAP_PROBE_END(p) tap_probe_end((p), 0)
 #else
-#define TAP_PROBE_DECL(x) int x##_unused
+#define TAP_PROBE_DECL(x)
 #define TAP_PROBE_T0(v) (void)0
 #define TAP_PROBE_ADD(p, f, t0) (void)0
 #define TAP_PROBE_BEGIN(p) (void)0

@@ -160,9 +160,9 @@ static void on_channel_event(switch_event_t *event)
 typedef struct {
 	tap_t *t;
 	int pushed;
-	uint32_t gen; /* pause generation when this callback began */
-	int stale;	  /* a pause or resume came in during the callback */
-	TAP_PROBE_DECL(probe);
+	uint32_t gen;		  /* pause generation when this callback began */
+	int stale;			  /* a pause or resume came in during the callback */
+	TAP_PROBE_DECL(probe) /* test builds only */
 } push_ctx_t;
 
 /* Under t->mutex, from tap_capture_feed. */

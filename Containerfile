@@ -150,6 +150,7 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates libcurl4t64 libedit2 libjpeg62-turbo libminiupnpc18 libnatpmp1t64 libpcre2-8-0 libsndfile1 \
       libspeex1 libspeexdsp1 libsqlite3-0 libssl3t64 libtiff6 libuuid1 zlib1g \
+ && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
  && groupadd -g 10001 freeswitch \
  && useradd -u 10001 -g 10001 -M -d /usr/local/freeswitch -s /usr/sbin/nologin freeswitch
 COPY --from=freeswitch /usr/local/lib/ /usr/local/lib/
