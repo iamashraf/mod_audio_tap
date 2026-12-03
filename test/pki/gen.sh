@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Throwaway PKI for tests. Usage: gen.sh <outdir> [server-SANs]
 # ca, server, client: the good chain. wrong-ca, wrong-client: an unrelated CA and a client it signed.
 # wrong-host: signed by the good CA for another name. Never commit the output.

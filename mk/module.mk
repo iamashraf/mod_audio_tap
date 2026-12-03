@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # The module's own pure files join the core checks, and the integration test.
 # Included after core.mk: it adds to core.mk's lists and passes them into the tools container.
 .DEFAULT_GOAL := mod_audio_tap.so
@@ -62,6 +63,11 @@ integration: image it-setup
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
 .PHONY: it-image it-setup integration
+
+# Every check a change must pass before review. Fuzzing, valgrind and trivy run separately.
+check: unit lint integration
+
+.PHONY: check
 
 # FreeSWITCH under valgrind memcheck through one pass of the module's paths. Report: build/it/valgrind.log
 # -vg keeps modules mapped at shutdown (src/switch_loadable_module.c do_shutdown, SCF_VG), so their frames

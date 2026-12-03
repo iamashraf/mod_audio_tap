@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the test receiver: the real CLI in a subprocess, driven by a real WebSocket client."""
 import json
 import os

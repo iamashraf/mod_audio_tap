@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Integration test runner: Python with the pinned test requirements. Built by `make integration`.
 ARG PYTHON_IMAGE
 FROM ${PYTHON_IMAGE}

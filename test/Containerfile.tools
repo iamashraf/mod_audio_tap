@@ -1,8 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
 # Tools for `make unit`, `make fuzz` and `make lint`. Nothing is installed on the host.
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      clang clang-format clang-tidy libclang-rt-dev llvm cppcheck gcc libc6-dev make libcjson-dev
+      clang clang-format clang-tidy libclang-rt-dev llvm cppcheck gcc libc6-dev make libcjson-dev shellcheck
 # The module links FreeSWITCH's bundled cJSON, so the checks also build against that source.
 # FS_COMMIT is the commit of FS_VERSION in versions.env.
 ARG FS_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a

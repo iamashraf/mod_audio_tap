@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Checks for the pure C core (no FreeSWITCH). Each target runs in the tools container.
 # This file is included above the module rule, which must stay the default goal.
 .DEFAULT_GOAL := mod_audio_tap.so
@@ -121,6 +122,7 @@ lint-in:
 	clang-tidy --quiet --warnings-as-errors='*' --header-filter='.*' --checks='$(TIDY_CHECKS)' $(CORE_SRC) -- -DTAP_STANDALONE -I.
 	cppcheck --quiet --error-exitcode=1 --enable=warning,style,performance,portability --inline-suppr \
 		--check-level=exhaustive --suppress=missingIncludeSystem -DTAP_STANDALONE -I. $(CORE_SRC)
+	shellcheck $(wildcard test/*/*.sh)
 
 .PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format
 

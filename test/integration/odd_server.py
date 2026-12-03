@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WebSocket servers that do what test/receiver.py never does, to test the module's handling of them.
 
 Modes:

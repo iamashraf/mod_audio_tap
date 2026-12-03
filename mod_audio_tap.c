@@ -572,6 +572,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	tap_t *t = NULL;
 	int channels, rc;
 	switch_status_t status = SWITCH_STATUS_FALSE;
+	const char *withheld = NULL; /* logged only once the start can no longer be refused */
 
 	memset(&opt, 0, sizeof(opt));
 	if (!atomic_load(&tap_globals.accepting)) {
@@ -610,9 +611,8 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 			/* the config token only goes to default-url's scheme, host and port */
 			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
 		} else if (conf->auth_bearer[0]) {
-			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-							  "audio_tap: config auth-bearer withheld: the URL's scheme, host or port is not "
-							  "default-url's\n");
+			withheld =
+				conf->default_url[0] ? "the URL's scheme, host or port is not default-url's" : "default-url is not set";
 		}
 	}
 	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }
@@ -698,6 +698,10 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	if (!t->bug_closed) { t->bug = bug; }
 	pthread_mutex_unlock(&t->mutex);
 	atomic_fetch_add(&tap_globals.started, 1);
+	if (withheld) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "audio_tap: config auth-bearer withheld: %s\n", withheld);
+	}
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), url.tls ? SWITCH_LOG_INFO : SWITCH_LOG_WARNING,
 					  "audio_tap %s started to %s%s\n", t->node.name, t->url_redacted,
 					  url.tls ? "" : " (unencrypted: allow-insecure is on)");

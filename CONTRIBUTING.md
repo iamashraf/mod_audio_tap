@@ -23,8 +23,9 @@ Run these before you send a change.
 
 | Command | What it checks |
 |---|---|
+| `make check` | `make unit`, `make lint` and `make integration` in turn. |
 | `make unit` | Unit tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer, against both system cJSON and FreeSWITCH's copy. |
-| `make lint` | clang-format, clang-tidy, cppcheck, gcc warnings, banned calls and wall clock reads. Needs the base image (`make base`). |
+| `make lint` | clang-format, clang-tidy, cppcheck, gcc warnings, shellcheck, banned calls and wall clock reads. Needs the base image (`make base`). |
 | `make format` | Rewrites the sources with clang-format. |
 | `make receiver-test` | The test receiver's own tests. |
 | `make integration` | The module in FreeSWITCH 1.11.4 against the test receiver. |

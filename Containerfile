@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Stages: freeswitch (FreeSWITCH + libwebsockets, with headers) -> builder (module) -> runtime.
 # Build through make, which passes the versions from versions.env.
 # Sources and package lists live on tmpfs mounts, so they never reach a layer.

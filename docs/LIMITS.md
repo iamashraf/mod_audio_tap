@@ -7,7 +7,7 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | DNS lookups block the one service thread (async DNS is off). | A slow lookup delays every tap. Use IP addresses, `/etc/hosts` or a local resolver. | Code |
-| `wss://[IPv6]` URLs are parsed but not tested. | Prefer IPv4. | Code |
+| `wss://` to an IPv6 address never connects. libwebsockets cuts the host name at its first colon before the certificate check, so the check fails. `ws://[IPv6]` is parsed but not tested. | Use a host name or an IPv4 address. | Code |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once is not hammered. | Code |
 | Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
 
@@ -18,7 +18,7 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 | No resend. `last_seq` is the last frame written, not the last one received. | Frames in flight when a connection breaks are lost. In the drop test, audio resumed right after `last_seq`. | Code, Test |
 | Stop sends at most 1 s of queued audio, within 2 s. | The rest counts as `frames_dropped`. | Code, Test |
 | Packets too large for the tap's buffer, or a stereo codec in a mono mix, are dropped. | Counted in `format_errors`. | Code |
-| Taps on unanswered channels are not tested. | Start taps after answer. | |
+| A start on a channel that is not answered yet pre-answers it. FreeSWITCH does this when it adds a media bug. | Start taps after answer. | Code |
 
 ## Events and pause
 
@@ -36,6 +36,7 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
 | A reload that times out (5 s) answers `-ERR`, but the service thread may still apply its TLS files later. | Restart FreeSWITCH. | Code |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
+| `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`: it refuses while the module is in use. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
 | The config `auth-bearer` matches hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
 
@@ -44,6 +45,8 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | FreeSWITCH sends API arguments to every event socket listener, logs dialplan arguments, and puts channel variables in events and CDRs. | A bearer or header passed that way leaks. Use the config `auth-bearer`. | Test (API arguments only) |
+| `audio_tap_bearer` falls back to a FreeSWITCH global variable of that name. Any event socket user (`global_getvar`) or dialplan (`$${...}`) can read a global variable. | Set the token per channel or in the config `auth-bearer`. | Code |
+| A running tap keeps the token it started with. A reload that changes or removes `auth-bearer` does not reach it. | Stop and start the tap to drop an old token. | Code |
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
 | The key file is opened again after its permission check. | Keep it in a directory other users cannot write. | Code |
 | Options text that fails to parse is not wiped from memory. A timed-out reload leaves its config in memory. | A memory dump may hold them. | Code |

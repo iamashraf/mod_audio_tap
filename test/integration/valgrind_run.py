@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Drives FreeSWITCH running under valgrind through the module's paths once, then shuts it down so valgrind
 writes its report. No timing checks: valgrind slows everything down many times."""
 import sys

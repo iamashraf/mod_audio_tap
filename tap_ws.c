@@ -1026,7 +1026,11 @@ static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
 {
 	lws_sul_schedule(ws.ctx, 0, &ws.tick, tick, TICK_US);
 	while (atomic_load(&ws.running)) {
-		if (lws_service(ws.ctx, 0) < 0) { break; }
+		if (lws_service(ws.ctx, 0) < 0) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_CRIT,
+							  "audio_tap: lws_service failed: the service thread ends and taps no longer send\n");
+			break;
+		}
 	}
 	lws_sul_cancel(&ws.tick);
 	module_lock(0);

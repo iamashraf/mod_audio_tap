@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """audio-tap.v1 test receiver (docs/PROTOCOL.md). A protocol test tool, not an application.
 
 Validates everything the client sends, writes one WAV per connection, and prints a JSON summary

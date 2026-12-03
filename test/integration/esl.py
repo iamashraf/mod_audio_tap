@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Minimal FreeSWITCH event socket client for the integration test: api commands, events, log lines."""
 import socket
 import threading

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Out-of-tree build. Needs FreeSWITCH (pkg-config) and libwebsockets >= 4.5.
 include versions.env
 -include mk/*.mk

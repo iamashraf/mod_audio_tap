@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Integration test: mod_audio_tap in FreeSWITCH against test/receiver.py.
 
 Runs inside a container that shares the network namespace of a FreeSWITCH container (see mk/module.mk,
@@ -388,6 +389,72 @@ def test_config_bearer_only_to_default_origin(fs, ev):
     assert other.stop()["rejected_401"] >= 1
     clean(home.stop())
     assert TOKEN not in ev.log_text()
+
+
+def withheld_after(ev, before, port):
+    """The withheld warnings logged since `before`, once the start to `port` has logged its started line."""
+    wait_for(lambda: f"started to wss://localhost:{port}/" in ev.log_text()[before:], what="started line")
+    return [line for line in ev.log_text()[before:].splitlines() if "auth-bearer withheld" in line]
+
+
+def test_own_bearer_to_any_origin(fs, ev):
+    """A per-start bearer and audio_tap_bearer go to any origin, with no withheld warning."""
+    own = "own-" + TOKEN
+    token_file = OUT / "own-token"
+    token_file.write_text(own)
+    rx = receiver("bearer-own", "--token-file", str(token_file))
+    assert configure(fs, auth_bearer=TOKEN, default_url="wss://localhost:1/tap") == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"auth": {"bearer": own}}) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer {own}").startswith("+OK")
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert len([c for c in clean(rx.stop()) if c["start"]]) == 2
+    assert withheld_after(ev, before, rx.port) == []
+
+
+def test_url_variable_withholds_config_bearer(fs, ev):
+    """audio_tap_url naming another origin does not get the config token: one warning, and a 401."""
+    token_file = OUT / "token"
+    token_file.write_text(TOKEN)
+    other = receiver("bearer-var", "--token-file", str(token_file))
+    assert configure(fs, auth_bearer=TOKEN, default_url="wss://localhost:1/tap") == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_url {wss(other.port)}").startswith("+OK")
+    assert start(fs, uuid, "default") == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    warned, = withheld_after(ev, before, other.port)
+    assert "not default-url's" in warned
+    assert other.stop()["rejected_401"] >= 1
+    assert TOKEN not in ev.log_text()
+
+
+def test_withheld_warning_wording(fs, ev):
+    """A refused start logs no withheld warning. With no default-url, the warning says so."""
+    rx = receiver("bearer-nodefault")
+    assert configure(fs, auth_bearer=TOKEN, default_url="wss://localhost:1/tap") == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert start(fs, uuid, f"ws://localhost:{rx.port}/tap").startswith("-ERR")  # allow-insecure is off
+    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    warned, = withheld_after(ev, before, rx.port)
+    assert "default-url is not set" in warned
+    clean(rx.stop())
 
 
 def test_reconnect_and_resume(fs, ev):

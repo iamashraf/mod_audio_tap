@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 PODMAN ?= podman
 BASE_IMAGE := localhost/freeswitch-base:$(FS_VERSION:v%=%)
 RUNTIME_IMAGE := localhost/mod_audio_tap:$(FS_VERSION:v%=%)
