@@ -33,6 +33,7 @@
 
 #include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 
 #include "tap_buffer.h"
 #include "tap_capture.h"
@@ -167,6 +168,17 @@ extern tap_globals_t tap_globals;
 		atomic_fetch_add(&(t)->field, tap_count_n_);                                                                   \
 		atomic_fetch_add(&tap_globals.field, tap_count_n_);                                                            \
 	} while (0)
+
+/* Microseconds on the monotonic clock, for every timeout and duration: a wall clock step must not cut or
+ * freeze taps. switch_mono_micro_time_now falls back to the wall clock when FreeSWITCH runs without
+ * monotonic timing (src/switch_time.c time_now), so the clock is read here. */
+static inline uint64_t tap_mono_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
 
 /* tap_ws.c */
 switch_status_t tap_ws_start(const tap_conf_t *conf);

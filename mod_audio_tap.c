@@ -107,41 +107,45 @@ static void queue_event(tap_t *t, tap_ev_t ev)
 static void on_channel_event(switch_event_t *event)
 {
 	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	const int dtmf = event->event_id == SWITCH_EVENT_DTMF, hold = event->event_id == SWITCH_EVENT_CHANNEL_HOLD;
 	tap_node_t *found[TAPS_PER_CALL];
+	char digit = 0;
+	uint32_t duration_ms = 0;
 	size_t n, i;
 
 	if (zstr(uuid)) { return; }
+	/* parsed before any tap lock: the media thread waits on that lock */
+	if (dtmf) {
+		const char *d = switch_event_get_header(event, "DTMF-Digit");
+		const char *dur = switch_event_get_header(event, "DTMF-Duration");
+
+		if (!d || !tap_dtmf_digit_ok(d[0]) || d[1]) { return; }
+		digit = d[0];
+		/* DTMF-Duration is in 8 kHz samples (src/switch_channel.c switch_channel_dequeue_dtmf) */
+		duration_ms = dur ? (uint32_t)(strtoul(dur, NULL, 10) / 8) : 0;
+	}
 	n = tap_reg_get_call(&tap_globals.reg, uuid, found, TAPS_PER_CALL);
 	for (i = 0; i < n; i++) {
 		tap_t *t = (tap_t *)found[i];
 		int wake = 0;
 
 		pthread_mutex_lock(&t->mutex);
-		if (event->event_id == SWITCH_EVENT_DTMF) {
-			const char *digit = switch_event_get_header(event, "DTMF-Digit");
-			const char *dur = switch_event_get_header(event, "DTMF-Duration");
-			tap_ev_t ev = {TAP_EV_DTMF, tap_capture_ms(&t->cap), 0, 0};
-
+		if (dtmf) {
 			if (t->paused) {
 				/* digits keyed during a pause are the card number the pause protects */
 				TAP_COUNT(t, dtmf_suppressed, 1);
-			} else if (digit && tap_dtmf_digit_ok(digit[0]) && !digit[1]) {
-				ev.digit = digit[0];
-				/* DTMF-Duration is in 8 kHz samples (src/switch_channel.c switch_channel_dequeue_dtmf) */
-				ev.duration_ms = dur ? (uint32_t)(strtoul(dur, NULL, 10) / 8) : 0;
+			} else {
+				tap_ev_t ev = {TAP_EV_DTMF, tap_capture_ms(&t->cap), digit, duration_ms};
+
 				queue_event(t, ev);
 				wake = 1;
 			}
-		} else {
-			int hold = event->event_id == SWITCH_EVENT_CHANNEL_HOLD;
+		} else if (t->held != hold) {
+			tap_ev_t ev = {hold ? TAP_EV_HOLD : TAP_EV_UNHOLD, tap_capture_ms(&t->cap), 0, 0};
 
-			if (t->held != hold) {
-				tap_ev_t ev = {hold ? TAP_EV_HOLD : TAP_EV_UNHOLD, tap_capture_ms(&t->cap), 0, 0};
-
-				t->held = hold;
-				queue_event(t, ev);
-				wake = 1;
-			}
+			t->held = hold;
+			queue_event(t, ev);
+			wake = 1;
 		}
 		pthread_mutex_unlock(&t->mutex);
 		if (wake) { tap_ws_wake(t); }
@@ -213,9 +217,9 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 }
 
 /* Keeps the longest media callback seen: evidence that the media thread is never held up. */
-static void media_time(switch_time_t began)
+static void media_time(uint64_t began)
 {
-	uint_fast64_t us = (uint_fast64_t)(switch_time_now() - began), max = atomic_load(&tap_globals.media_us_max);
+	uint_fast64_t us = (uint_fast64_t)(tap_mono_us() - began), max = atomic_load(&tap_globals.media_us_max);
 
 	atomic_fetch_add(&tap_globals.media_calls, 1);
 	atomic_fetch_add(&tap_globals.media_us_total, us);
@@ -224,7 +228,7 @@ static void media_time(switch_time_t began)
 
 static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 {
-	switch_time_t began = switch_time_now();
+	uint64_t began = tap_mono_us();
 	push_ctx_t ctx = {t, 0, 0, 0};
 	switch_codec_implementation_t impl = {0};
 	int flush;
@@ -365,7 +369,8 @@ static void copy_label(char *out, size_t len, const char *in)
 /* A started_at that no other tap has: time in microseconds, moved on by one if taken. */
 static int64_t unique_start_us(void)
 {
-	int64_t now = (int64_t)switch_time_now(), last = atomic_load(&tap_globals.last_started_us);
+	int64_t last = atomic_load(&tap_globals.last_started_us);
+	int64_t now = (int64_t)switch_time_now(); /* wall clock ok: a date */
 
 	for (;;) {
 		int64_t want = now > last ? now : last + 1;
@@ -467,7 +472,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	t->reconnect_max_ms = conf->reconnect_max_ms;
 	t->max_message_bytes = (size_t)conf->max_message_bytes;
 	tap_rx_init(&t->rx, t->max_message_bytes);
-	t->rnd = (uint64_t)switch_time_now() ^ (uint64_t)(uintptr_t)t;
+	t->rnd = tap_mono_us() ^ (uint64_t)(uintptr_t)t;
 	(void)snprintf(t->node.uuid, sizeof(t->node.uuid), "%s", switch_core_session_get_uuid(session));
 	(void)snprintf(t->node.name, sizeof(t->node.name), "%s", t->opt.name);
 
@@ -631,7 +636,9 @@ static switch_status_t check_file(const char *path, const char *param, int secre
 	int fd;
 
 	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
-	/* checked on the open file, so what is checked is what was opened */
+	/* Type and mode are read from the opened file, not from a second lookup of the path. OpenSSL opens
+	 * the path again when the TLS context is built (tap_ws.c tls_new), so a file swapped in between is
+	 * not covered: the directory holding the key must not be writable by others. */
 	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
 	if (fd < 0) {
 		why = "cannot be read";

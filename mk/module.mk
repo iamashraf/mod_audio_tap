@@ -99,6 +99,9 @@ GLUE_SRC := mod_audio_tap.c tap_ws.c
 lint: lint-module
 
 lint-module: core-image
+	@# Timeouts and durations use the monotonic clock: a wall clock step would cut or freeze every tap.
+	@if grep -nE 'switch_(micro_)?time_now *\(' $(GLUE_SRC) | grep -v 'wall clock ok'; then \
+		echo "wall clock in the glue: use mono_us(), or tag the line 'wall clock ok' with a reason"; exit 1; fi
 	rm -rf build/hdr && mkdir -p build/hdr
 	$(PODMAN) create --name audio-tap-hdr $(BASE_IMAGE) >/dev/null
 	$(PODMAN) cp audio-tap-hdr:/usr/local/freeswitch/include/freeswitch build/hdr/ && \

@@ -86,7 +86,7 @@ static const struct lws_protocols protocols[] = {
 	LWS_PROTOCOL_LIST_TERM,
 };
 
-static uint64_t now_ms(void) { return (uint64_t)(switch_micro_time_now() / 1000); }
+static uint64_t now_ms(void) { return tap_mono_us() / 1000; }
 
 static void lws_log(int level, const char *line)
 {
@@ -680,7 +680,7 @@ static int on_writeable(tap_t *t)
 	}
 	if (t->ping_due) {
 		t->ping_due = 0;
-		t->ping_sent_us = (uint64_t)switch_micro_time_now();
+		t->ping_sent_us = tap_mono_us();
 		if (write_buf(t, ws.scratch + LWS_PRE, 0, LWS_WRITE_PING)) { return -1; }
 		goto next;
 	}
@@ -856,7 +856,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	case LWS_CALLBACK_CLIENT_RECEIVE_PONG:
 		if (t->ping_sent_us) {
 			pthread_mutex_lock(&t->mutex);
-			t->rtt_ms = (int64_t)(((uint64_t)switch_micro_time_now() - t->ping_sent_us) / 1000);
+			t->rtt_ms = (int64_t)((tap_mono_us() - t->ping_sent_us) / 1000);
 			pthread_mutex_unlock(&t->mutex);
 		}
 		t->last_pong_ms = now_ms();
