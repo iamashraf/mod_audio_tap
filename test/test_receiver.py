@@ -342,6 +342,12 @@ def test_pause_survives_reconnect(receiver, messages, expected):
     assert run(r, *messages)["violations"] == expected
 
 
+def test_a_resume_the_receiver_already_saw_is_repeated_after_reconnect(receiver):
+    r = receiver()
+    first_connection(r, event_msg("pause", 20), event_msg("resume", 900), frame(0, flags=1, ts=900))
+    assert run(r, RESUMED, event_msg("resume", 900), frame(1, flags=1, ts=920), stop_msg())["violations"] == []
+
+
 def test_a_silent_reconnect_while_paused_is_a_violation(receiver):
     r = receiver()
     first_connection(r, event_msg("pause", 20))
