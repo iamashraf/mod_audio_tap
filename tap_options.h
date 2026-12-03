@@ -71,6 +71,9 @@ typedef struct {
 
 /* Strict ws:// or wss:// parse. Rejects userinfo, fragments, whitespace, control bytes. */
 int tap_url_parse(const char *url, tap_url_t *out, char *err, size_t errlen);
+/* 1 when both parse and have the same scheme, host (any case) and port (default or explicit); else 0.
+ * Hosts are compared as written: 127.1 and 127.0.0.1, or two spellings of one IPv6 address, differ. */
+int tap_url_same_origin(const char *a, const char *b);
 /* Copy for logs and status: userinfo removed and query replaced by "?...". */
 void tap_url_redact(const char *url, char *out, size_t outlen);
 #endif

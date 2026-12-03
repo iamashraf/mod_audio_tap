@@ -337,8 +337,8 @@ def test_bearer(fs, ev):
     hangup(fs, uuid)
     rejected_during_wrong = len(ev.matching("connect_failed", uuid))
     assert rejected_during_wrong <= 8
-    # the right token from the config
-    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    # the right token from the config, sent because the start URL has default-url's origin
+    assert configure(fs, auth_bearer=TOKEN, default_url=wss(rx.port, "/other")) == "+OK"
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect", uuid)
@@ -354,6 +354,40 @@ def test_bearer(fs, ev):
     assert TOKEN not in ev.log_text()
     # API events carry api arguments, options included: see test_api_arguments_reach_api_events
     assert all(TOKEN not in json.dumps(e) for e in ev.events if e.get("Event-Name") != "API")
+
+
+def test_config_bearer_only_to_default_origin(fs, ev):
+    """The config token goes only to default-url's scheme, host and port: a start naming another receiver
+    still starts, without it, and logs one warning."""
+    token_file = OUT / "token"
+    token_file.write_text(TOKEN)
+    home = receiver("bearer-home", "--token-file", str(token_file))
+    other = receiver("bearer-other", "--token-file", str(token_file))
+    assert configure(fs, auth_bearer=TOKEN, default_url=wss(home.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(other.port)) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    wait_for(lambda: "auth-bearer withheld" in ev.log_text(), what="withheld warning")
+    assert ev.log_text().count("auth-bearer withheld") == 1
+    # the same origin with another path, the port written out, and the host in capitals still gets it
+    uuid = call(fs)
+    assert start(fs, uuid, f"wss://LocalHost:{home.port}/elsewhere?x=1") == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    # no default-url: the config token is never sent
+    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(home.port)) == "+OK"
+    ev.wait("connect_failed", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert other.stop()["rejected_401"] >= 1
+    clean(home.stop())
+    assert TOKEN not in ev.log_text()
 
 
 def test_reconnect_and_resume(fs, ev):
@@ -770,7 +804,7 @@ def test_api_arguments_reach_api_events(fs, ev):
     assert start(fs, uuid, wss(rx.port), {"auth": {"bearer": secret}}) == "+OK"
     wait_for(lambda: any(secret in json.dumps(e) for e in ev.api_events()), what="the API event")
     hangup(fs, uuid)
-    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    assert configure(fs, auth_bearer=TOKEN, default_url=wss(rx.port)) == "+OK"
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect", uuid)

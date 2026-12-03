@@ -606,8 +606,13 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 				goto refused;
 			}
 			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", s);
-		} else {
+		} else if (conf->auth_bearer[0] && tap_url_same_origin(url_text, conf->default_url)) {
+			/* the config token only goes to default-url's scheme, host and port */
 			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
+		} else if (conf->auth_bearer[0]) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+							  "audio_tap: config auth-bearer withheld: the URL's scheme, host or port is not "
+							  "default-url's\n");
 		}
 	}
 	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }

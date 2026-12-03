@@ -323,6 +323,54 @@ static void test_url(void)
 	assert(url("ws://u:SECRET@h/?k=SECRET") == -1 && !strstr(err, "SECRET"));
 }
 
+static void origin(const char *a, const char *b, int want)
+{
+	if (tap_url_same_origin(a, b) != want || tap_url_same_origin(b, a) != want) {
+		fprintf(stderr, "same_origin(%s, %s) != %d\n", a ? a : "NULL", b ? b : "NULL", want);
+		assert(0);
+	}
+}
+
+static void test_same_origin(void)
+{
+	const char *home = "wss://rx.example:9443/tap";
+
+	origin(home, home, 1);
+	origin(home, "wss://rx.example:9443/other?x=1", 1);
+	origin(home, "wss://RX.Example:9443", 1);
+	origin("wss://rx.example/a", "wss://rx.example:443/b", 1);
+	origin("ws://rx.example/a", "ws://rx.example:80/b", 1);
+	origin("ws://[2001:DB8::2]:9/", "ws://[2001:db8::2]:9/x", 1);
+
+	origin(home, "ws://rx.example:9443/tap", 0); /* scheme */
+	origin(home, "wss://rx.example/tap", 0);	 /* default port is another port */
+	origin(home, "wss://rx.example:9444/tap", 0);
+	origin("wss://rx.example/", "ws://rx.example:443/", 0); /* default port of the other scheme */
+	origin(home, "wss://rx.example.evil:9443/tap", 0);		/* suffix and prefix hosts */
+	origin(home, "wss://evilrx.example:9443/tap", 0);
+	origin(home, "wss://x.rx.example:9443/tap", 0);
+	origin(home, "wss://rx.example.:9443/tap", 0);	/* trailing dot: refused by the parser */
+	origin(home, "wss://u@rx.example:9443/tap", 0); /* userinfo: refused by the parser */
+	origin(home, "wss://rx.example:9443@evil:9443/tap", 0);
+	origin(home, "wss://evil@rx.example:9443/tap", 0);
+	origin(home, "wss://rx.example:9443/tap#x", 0);
+	/* other spellings of one IPv4 or IPv6 address are not resolved: they withhold */
+	origin("ws://127.0.0.1:9/", "ws://127.1:9/", 0);
+	origin("ws://127.0.0.1:9/", "ws://2130706433:9/", 0);
+	origin("ws://127.0.0.1:9/", "ws://0x7f.0.0.1:9/", 0);
+	origin("ws://127.0.0.1:9/", "ws://0127.0.0.1:9/", 0);
+	origin("ws://[::1]:9/", "ws://[0:0:0:0:0:0:0:1]:9/", 0);
+	origin("ws://[::ffff:127.0.0.1]:9/", "ws://127.0.0.1:9/", 0);
+	origin("ws://localhost:9/", "ws://127.0.0.1:9/", 0);
+	/* anything that does not parse */
+	origin(home, "", 0);
+	origin(home, NULL, 0);
+	origin("", "", 0);
+	origin(NULL, NULL, 0);
+	origin("https://rx.example:9443/", "https://rx.example:9443/", 0);
+	origin("WSS://rx.example:9443/", home, 0);
+}
+
 static void redact(const char *in, const char *want)
 {
 	char out[128];
@@ -383,6 +431,7 @@ int main(void)
 	test_limits();
 	test_errors_hide_values();
 	test_url();
+	test_same_origin();
 	test_redact();
 	tap_options_free(&o);
 	puts("options tests passed");

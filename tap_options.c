@@ -350,6 +350,14 @@ int tap_url_parse(const char *url, tap_url_t *out, char *err, size_t errlen)
 	return fail(err, errlen, why);
 }
 
+int tap_url_same_origin(const char *a, const char *b)
+{
+	tap_url_t ua, ub;
+
+	if (tap_url_parse(a, &ua, NULL, 0) || tap_url_parse(b, &ub, NULL, 0)) { return 0; }
+	return ua.tls == ub.tls && ua.port == ub.port && !strcasecmp(ua.host, ub.host);
+}
+
 void tap_url_redact(const char *url, char *out, size_t outlen)
 {
 	const char *host, *tail, *at = NULL, *p;

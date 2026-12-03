@@ -22,7 +22,10 @@
 
     <!-- Default bearer token. Keep it out of this file: set it from the environment with
          <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
-         (or vars.xml) and use value="$${audio_tap_token}". -->
+         (or vars.xml) and use value="$${audio_tap_token}".
+         It is sent only to a start URL with default-url's scheme, host and port (the path may differ),
+         and never when default-url is unset. Other URLs start without it and log a warning. Hosts
+         compare as written, ignoring case: 127.0.0.1 and localhost are different hosts. -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
     <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable: FreeSWITCH sends
          every api command with its arguments in an API event to all event socket listeners, logs dialplan
