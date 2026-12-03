@@ -298,6 +298,27 @@ def test_wrong_host(fs, ev):
     rx.stop()
 
 
+def test_system_trust_store(fs, ev):
+    """No tls-ca-file: the system store decides. The FreeSWITCH container's SSL_CERT_FILE holds only sys-ca
+    (mk/module.mk). A receiver signed by sys-ca connects; one signed by the test CA, not in that store, is
+    refused."""
+    assert configure(fs, tls_ca_file=None) == "+OK"
+    trusted = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "sys-trusted"),
+                    "--cert", str(PKI / "sys-server.crt"), "--key", str(PKI / "sys-server.key")])
+    untrusted = receiver("sys-untrusted")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(trusted.port)) == "+OK"
+    ev.wait("connect", uuid)
+    assert start(fs, uuid, wss(untrusted.port), {"name": "untrusted"}) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid, tap="untrusted")[0]["_body"])["reason"]
+    assert "cert" in reason or "tls" in reason, reason
+    assert not ev.matching("connect", uuid, tap="untrusted")
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=2)
+    assert [c["start"] is not None for c in clean(trusted.stop())] == [True]
+    assert all(c["start"] is None for c in untrusted.stop()["connections"])
+
+
 def test_mtls(fs, ev):
     """mTLS: accepted with the client certificate, refused without it."""
     rx = receiver("mtls", "--client-ca", str(PKI / "ca.crt"))

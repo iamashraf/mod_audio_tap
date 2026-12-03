@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Fails `make valgrind` and `make helgrind` when a report involves the module. Usage: vg_gate.py <log> <srcdir>
+
+A report involves the module when one of its frames is in tap_*.[ch] or mod_audio_tap.c (or, without debug
+info, in mod_audio_tap.so) and that frame is in a stack that caused the report. For memcheck that is every
+stack: the access, the allocation and the free. For helgrind it is the accesses and lock acquisitions; the
+stacks that only describe context (where a lock was created, where a block was allocated, where a thread
+was started) do not count.
+
+Reports that involve the module but are known, and not caused by it, match one rule in KNOWN. Each rule
+names both sides of the report, so it cannot hide a different bug in the same function. Anything else fails
+the gate. So does a log with no module frame at all: then the run, or this parser, did not work.
+"""
+import re
+import sys
+from pathlib import Path
+
+OURS = re.compile(r"^(tap_\w+\.[ch]|mod_audio_tap\.c)$")
+FRAME = re.compile(r"^\s+(?:at|by) 0x[0-9A-F]+: (\S+) \((?:in (\S+)|([^:()]+):(\d+))\)")
+CONTEXT = re.compile(r"^\s*(Lock at 0x\w+ was first observed|Address 0x|Block was alloc)")
+
+
+class Frame:
+    def __init__(self, m):
+        self.fn, obj, self.file, line = m.groups()
+        self.line = int(line) if line else 0
+        self.ours = bool(self.file and OURS.match(self.file)) or (obj or "").endswith("/mod_audio_tap.so")
+
+
+class Report:
+    def __init__(self, lines, helgrind):
+        self.lines = lines
+        self.head = next((l.strip() for l in lines if l.strip() and not CONTEXT.match(l) and not FRAME.match(l)
+                          and not l.lstrip().startswith(("Lock at", "Locks held", "Block was"))), "")
+        self.stacks = []  # (description, [Frame])
+        desc = ""
+        for line in lines:
+            m = FRAME.match(line)
+            if m:
+                if not self.stacks or self.stacks[-1][0] is not desc:
+                    self.stacks.append((desc, []))
+                self.stacks[-1][1].append(Frame(m))
+            elif line.strip():
+                desc = line.strip()
+        self.causes = [(d, f) for d, f in self.stacks if not (helgrind and CONTEXT.match(d))]
+
+    def text(self):
+        return "\n".join(self.lines)
+
+    def ours(self):
+        return any(fr.ours for _, frames in self.causes for fr in frames)
+
+    def accessors(self):
+        """Top frame of each access stack of a race, past libgcc's outline atomics (__aarch64_*)."""
+        out = []
+        for _, frames in self.causes:
+            frames = [f for f in frames if not f.fn.startswith("__aarch64_")]
+            if frames:
+                out.append(frames[0])
+        return out
+
+    def size(self):
+        m = re.search(r" of size (\d+)", self.head)
+        return int(m.group(1)) if m else 0
+
+    def alloc_by(self, fn):
+        """The raced address is in a block allocated through fn."""
+        return any(d.startswith("Address 0x") and any(f.fn == fn for f in frames) for d, frames in self.stacks)
+
+    def location(self):
+        m = re.search(r'inside data symbol "(\w+)"', self.text())
+        return m.group(1) if m else None
+
+
+def source_line(src, frame):
+    try:
+        return (Path(src) / frame.file).read_text().splitlines()[frame.line - 1]
+    except (OSError, IndexError, TypeError):
+        return ""
+
+
+def race(r):
+    return r.head.startswith("Possible data race")
+
+
+def both(r, pred):
+    a = r.accessors()
+    return len(a) == 2 and all(pred(f) for f in a)
+
+
+def pair(r, left, right):
+    a = r.accessors()
+    return len(a) == 2 and ((left(a[0]) and right(a[1])) or (left(a[1]) and right(a[0])))
+
+
+def fn_in(*names):
+    return lambda f: f.fn in names
+
+
+def lock_caller(frames):
+    """The first frame below the lock call and its wrappers (helgrind's *_WRK, APR, FreeSWITCH's own)."""
+    wrapper = re.compile(r"^(pthread_|fspr_|switch_mutex_|switch_thread_rwlock_)|_WRK$")
+    return next((f for f in frames if not wrapper.search(f.fn)), None)
+
+
+def originate_read_lock(r):
+    if "lock order" not in r.head:
+        return False
+    first = [f for d, f in r.causes if d.startswith("Observed (incorrect) order")]
+    later = [f for d, f in r.causes if d.startswith("followed by a later acquisition")]
+    return (len(first) == 1 and "rdlock" in first[0][0].fn and any(f.fn == "switch_ivr_originate" for f in first[0])
+            and not any(f.ours for f in first[0])
+            and len(later) == 1 and lock_caller(later[0]) is not None and not lock_caller(later[0]).ours)
+
+
+# Each rule: (name, why, test(report, srcdir)).
+KNOWN = [
+    ("c11-atomic",
+     "Both sides are C11 atomic operations in our code (tap_reg.c wake stack, ws.running). Helgrind does not "
+     "model C11 atomics, which on arm64 are plain loads and stores with ordering.",
+     lambda r, src: race(r) and both(r, lambda f: f.ours and "atomic_" in source_line(src, f))),
+    ("wake-next-handoff",
+     "tap_reg_wake writes n->wake_next before its release compare-exchange on the wake stack; the service "
+     "thread reads it after its acquire exchange (tap_reg_take_wakes). Ordered by C11, unseen by helgrind.",
+     lambda r, src: race(r) and both(r, lambda f: f.ours and "wake_next" in source_line(src, f))),
+    ("switch-buffer-id",
+     "FreeSWITCH's switch_buffer.c numbers buffers with an unlocked static counter, buffer_id++. Any two "
+     "threads creating buffers race on it; the id is only a label.",
+     lambda r, src: race(r) and r.location() == "buffer_id"
+     and both(r, lambda f: f.file == "switch_buffer.c" and f.fn.startswith("switch_buffer_create"))),
+    ("session-bugs-fast-path",
+     "FreeSWITCH's read and write paths test the session->bugs pointer without the bug lock, then lock and "
+     "test again (switch_core_io.c). The write is switch_core_media_bug_add or _remove, under the lock.",
+     lambda r, src: race(r) and r.size() == 8 and r.alloc_by("switch_core_session_request_uuid")
+     and pair(r, fn_in("switch_core_session_read_frame", "switch_core_session_write_frame"),
+              lambda f: f.fn.startswith("switch_core_media_bug_"))),
+    ("session-flags-word",
+     "A FreeSWITCH core race, not a module one: a session's SSF_* flags share a plain word that the session "
+     "thread changes in read_frame without a lock, while switch_core_media_bug_add and _remove set "
+     "SSF_MEDIA_BUG_TAP_ONLY and switch_core_session_read_lock_hangup tests SSF_DESTROYED on the API thread. "
+     "The module only calls the public media bug API.",
+     lambda r, src: race(r) and r.size() == 4 and r.alloc_by("switch_core_session_request_uuid")
+     and pair(r, fn_in("switch_core_session_read_frame", "switch_core_session_write_frame"),
+              lambda f: f.fn.startswith("switch_core_media_bug_")
+              or f.fn in ("switch_core_session_read_lock_hangup", "switch_core_session_read_lock"))),
+    ("timer-globals-in-log",
+     "FreeSWITCH's log line reads the timer thread's idle-CPU and clock globals without a lock. Any module "
+     "that logs from a session or API thread meets it.",
+     lambda r, src: race(r) and r.location() in ("runtime", "globals")
+     and pair(r, fn_in("switch_core_idle_cpu", "switch_micro_time_now"),
+              fn_in("switch_get_system_idle_time", "softtimer_runtime"))),
+    ("cjson-global-error",
+     "FreeSWITCH's cJSON resets a static global_error on every parse. Only cJSON_GetErrorPtr reads it, and "
+     "the module never calls that. The module parses on the API thread and on the service thread.",
+     lambda r, src: race(r) and r.location() == "global_error"
+     and both(r, lambda f: f.file == "cJSON.c" and f.fn == "cJSON_ParseWithOpts")),
+    ("originate-read-lock",
+     "The earlier lock is a read lock that originate takes on the event socket thread (the loopback endpoint "
+     "or codec interface, or the new session) and FreeSWITCH releases on another thread. Helgrind keeps it as "
+     "held by that thread, so every later FreeSWITCH lock an API command takes there looks out of order. The "
+     "later lock must be taken by FreeSWITCH, not directly by the module.",
+     lambda r, src: originate_read_lock(r)),
+    ("vg-kept-module-pool",
+     "The service thread's pool comes from the module pool (tap_ws_start). With -vg FreeSWITCH keeps module "
+     "pools at shutdown (switch_loadable_module.c do_shutdown, SCF_VG), so memcheck calls it possibly lost.",
+     lambda r, src: "possibly lost" in r.head and [f.fn for f in r.causes[0][1][:5]] ==
+     ["malloc", "allocator_alloc", "fspr_pool_create_ex", "fspr_thread_create", "tap_ws_start"]),
+]
+
+
+def split(text):
+    lines = [re.sub(r"^==\d+== ?", "", l) for l in text.splitlines()]
+    helgrind = any(l.startswith("Helgrind,") for l in lines[:3])
+    if helgrind:
+        sep = re.compile(r"^(-{20,}\s*$|---Thread-Announcement)")
+    else:
+        sep = re.compile(r"^\s*$")
+    out, cur = [], []
+    for line in lines:
+        if sep.match(line):
+            out.append(cur)
+            cur = [line] if line.startswith("---Thread") else []
+        else:
+            cur.append(line)
+    out.append(cur)
+    return [Report(c, helgrind) for c in out if c and not c[0].startswith("---Thread")]
+
+
+def main(log, src):
+    text = Path(log).read_text(errors="replace")
+    if "ERROR SUMMARY" not in text:
+        print(f"vg_gate: {log} has no ERROR SUMMARY; valgrind did not finish")
+        return 1
+    if not any(Frame(m).ours for m in (FRAME.match(re.sub(r"^==\d+== ?", "", l)) for l in text.splitlines()) if m):
+        print(f"vg_gate: no module frame in {log}; the module did not run, or the log format changed")
+        return 1
+    known, bad = {}, []
+    for r in split(text):
+        if not r.ours():
+            continue
+        rule = next((name for name, _, test in KNOWN if test(r, src)), None)
+        if rule:
+            known[rule] = known.get(rule, 0) + 1
+        else:
+            bad.append(r)
+    for r in bad:
+        print("---- involves the module, not a known report:\n" + r.text())
+    print(f"vg_gate: {len(bad)} unknown, known: {known or 'none'}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:3]))

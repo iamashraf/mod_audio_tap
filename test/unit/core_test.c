@@ -42,7 +42,7 @@ static void test_conf_defaults(void)
 	assert(c.default_url[0] == '\0' && c.default_subprotocol == TAP_SUB_V1 && !c.allow_insecure);
 	assert(c.connect_timeout_ms == 3000 && c.ping_interval_s == 15 && c.ping_timeout_s == 30);
 	assert(c.buffer_seconds == 5 && c.reconnect_min_ms == 250 && c.reconnect_max_ms == 4000);
-	assert(c.max_taps == 500 && c.max_message_bytes == 65536);
+	assert(c.max_taps == 200 && c.max_message_bytes == 65536);
 	assert(!c.tls_ca_file[0] && !c.tls_client_cert[0] && !c.auth_bearer[0]);
 }
 

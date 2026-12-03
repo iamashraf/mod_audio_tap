@@ -139,7 +139,7 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 		NUM(ping_interval_s, "ping-interval-s", 15, 1, 3600) || NUM(ping_timeout_s, "ping-timeout-s", 30, 2, 7200) ||
 		NUM(buffer_seconds, "buffer-seconds", 5, 1, 60) || NUM(reconnect_min_ms, "reconnect-min-ms", 250, 50, 60000) ||
 		NUM(reconnect_max_ms, "reconnect-max-ms", 4000, 50, 600000) ||
-		NUM(max_taps, "max-taps", 500, 1, TAP_MAX_TAPS_LIMIT) ||
+		NUM(max_taps, "max-taps", 200, 1, TAP_MAX_TAPS_LIMIT) ||
 		NUM(max_message_bytes, "max-message-bytes", 65536, 256, 1048576)) {
 		return -1;
 	}

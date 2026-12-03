@@ -25,6 +25,7 @@ unit-threads-in:
 
 # Integration test: the runtime image with a test config, and a runner container in its network
 # namespace. The FreeSWITCH container has no network beyond loopback. Artefacts land in build/it.
+# SSL_CERT_FILE makes the throwaway sys-ca OpenSSL's system store, for test_system_trust_store.
 IT_IMAGE := localhost/audio-tap-it
 IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
@@ -33,7 +34,7 @@ IT_CONCURRENT ?= 50
 IT_SOAK ?= 0
 PYTEST_IT ?=
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
-	--security-opt no-new-privileges --read-only --tmpfs /tmp \
+	--security-opt no-new-privileges --read-only --tmpfs /tmp -e SSL_CERT_FILE=/it/pki/sys-ca.crt \
 	$(foreach d,db log run recordings cache storage,--tmpfs /usr/local/freeswitch/$(d):mode=1777) \
 	-v $(IT_VOLUME):/it $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
 IT_FS_IMAGE ?= $(RUNTIME_IMAGE)
@@ -69,17 +70,20 @@ check: unit lint integration
 
 .PHONY: check
 
-# FreeSWITCH under valgrind memcheck through one pass of the module's paths. Report: build/it/valgrind.log
+# FreeSWITCH under valgrind memcheck through one pass of the module's paths. Report: build/it/memcheck.log
 # -vg keeps modules mapped at shutdown (src/switch_loadable_module.c do_shutdown, SCF_VG), so their frames
-# keep their names in the report.
+# keep their names in the report. The module is built with -g, so its frames carry file and line.
+# test/integration/vg_gate.py then fails the target on any report that involves the module and is not known.
 VG_IMAGE := localhost/mod_audio_tap-valgrind:$(FS_VERSION:v%=%)
+VG_DEBUG_IMAGE = $(VG_IMAGE)-debug
 VG_TOOL ?= memcheck
 VG_FLAGS_memcheck := --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite
 VG_FLAGS_helgrind :=
 VG_FLAGS := --tool=$(VG_TOOL) $(VG_FLAGS_$(VG_TOOL)) --num-callers=30 --error-limit=no --log-file=/it/out/$(VG_TOOL).log
 
-valgrind: image it-setup
-	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
+valgrind: it-setup
+	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg TAP_EXTRA_CFLAGS=-g -t $(VG_DEBUG_IMAGE) -f Containerfile .
+	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(VG_DEBUG_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
 	$(MAKE) --no-print-directory it-fs IT_FS_IMAGE=$(VG_IMAGE) IT_FS_CMD="valgrind $(VG_FLAGS) $(IT_FS_CMD) -vg"
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
@@ -88,6 +92,9 @@ valgrind: image it-setup
 	rc=$$?; $(PODMAN) wait $(IT_FS) >/dev/null; $(PODMAN) logs $(IT_FS) > build/it/freeswitch-valgrind.log 2>&1; \
 	$(PODMAN) run --rm -v $(IT_VOLUME):/it:ro $(IT_IMAGE) cat /it/out/$(VG_TOOL).log > build/it/$(VG_TOOL).log; \
 	$(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
+	$(PODMAN) run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp \
+		-v $(CURDIR):/src:ro -w /src $(IT_IMAGE) sh -c 'python -B test/integration/vg_gate_test.py && \
+		python -B test/integration/vg_gate.py build/it/$(VG_TOOL).log .'
 
 # The same run under helgrind (lock order and data races). Report: build/it/helgrind.log
 helgrind:

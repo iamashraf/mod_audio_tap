@@ -61,7 +61,7 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `buffer-seconds` | 5 | 1 to 60 |
 | `reconnect-min-ms` | 250 | 50 to 60000 |
 | `reconnect-max-ms` | 4000 | 50 to 600000, not below `reconnect-min-ms` |
-| `max-taps` | 500 | 1 to 10000 |
+| `max-taps` | 200 | 1 to 10000. 200 is the most measured in real time. See [LIMITS.md](LIMITS.md#capacity) before you raise it. |
 | `max-message-bytes` | 65536 | 256 to 1048576 |
 
 An unknown, repeated or out-of-range parameter stops the module from loading. At `audio_tap reload`, it answers `-ERR` and keeps the old config. After a reload, new taps use the new values and new connections use the new TLS files.

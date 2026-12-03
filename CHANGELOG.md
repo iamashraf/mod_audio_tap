@@ -15,5 +15,9 @@
 - A test receiver, `test/receiver.py`.
 - `make check` runs the unit tests, lint and the integration test. Lint includes shellcheck.
 - SPDX licence lines in the build files and test scripts, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- `max-taps` defaults to 200, the most taps measured in real time ([docs/LIMITS.md](docs/LIMITS.md#capacity)).
+- `make valgrind` and `make helgrind` fail on any report that involves the module and is not a known one. Each known report has a rule with its reason in `test/integration/vg_gate.py`.
+- An integration test of the system trust store: with no `tls-ca-file`, a receiver from a trusted CA connects and an untrusted one is refused.
+- A TLS setup section in the README.
 
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).

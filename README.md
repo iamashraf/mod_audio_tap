@@ -83,14 +83,25 @@ audio_tap <uuid> start wss://rx.example:9443/tap {"name":"stt","mix":"mono-calle
 ## TLS and authentication
 
 - `wss://` uses TLS 1.2 or later and checks the certificate and host name. These checks cannot be turned off.
-- `tls-ca-file` replaces the system store, so only receivers signed by your CA are trusted.
-- For mTLS, set `tls-client-cert` and `tls-client-key`. The key must be unencrypted PEM.
 - `ws://` is refused unless `allow-insecure` is on. Each such start logs a warning.
 - A bearer goes out as `Authorization: Bearer <token>` in the handshake.
 
 The config `auth-bearer` goes only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` the token is never sent, and a start to another origin runs without it and logs a warning.
 
 A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any URL, and FreeSWITCH exposes it (see [Limits](#limits)). Prefer the config token, set from the environment as the sample config shows. Never put a token in the URL path: logs, events and `status` show it.
+
+### TLS setup
+
+| Receiver | Set in `audio_tap.conf.xml` |
+|---|---|
+| Certificate from a public CA | Nothing. The module trusts the system store. |
+| Certificate from your private CA | `tls-ca-file`: your CA in PEM. |
+| Requires a client certificate (mTLS) | `tls-client-cert` and `tls-client-key`, plus `tls-ca-file` for a private CA. |
+
+- `tls-ca-file` replaces the system store. It does not add to it. To trust public receivers and your own, point it at one bundle with both. On Debian: `cat /etc/ssl/certs/ca-certificates.crt my-ca.crt > bundle.pem`.
+- The client certificate is set only in the config. Every receiver gets the same one.
+- The client key must be unencrypted PEM. It must grant no permission to other users, so 0600 and 0640 work. Otherwise loading or `audio_tap reload` fails.
+- Secret mounts often default to modes that are refused: 0644 for Kubernetes secret volumes, 0444 for Podman secrets. Set the mode, for example `defaultMode: 0440` in Kubernetes or `--secret name,mode=0400,uid=10001` in Podman. FreeSWITCH's user must still be able to read the key.
 
 ## Behaviour
 

@@ -37,8 +37,8 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 | Command | What it checks |
 |---|---|
 | `make fuzz` | libFuzzer on the header, options and server message parsers. `FUZZ_TIME` seconds per target (600 by default). |
-| `make valgrind` | FreeSWITCH under memcheck through the module's paths. |
-| `make helgrind` | The same run under helgrind. |
+| `make valgrind` | FreeSWITCH under memcheck through the module's paths. Fails on any report that involves the module, unless a rule in `test/integration/vg_gate.py` names it as known. |
+| `make helgrind` | The same run and gate under helgrind. A new known report needs its own narrow rule with the reason. |
 | `make probe` | Where the media callback's time goes, in a test build. |
 | `make adns-check` | libwebsockets async DNS under memcheck. Kept to show why it stays off. |
 | `make trivy` | Fixable HIGH and CRITICAL vulnerabilities in the runtime image. |

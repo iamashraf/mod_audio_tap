@@ -40,8 +40,9 @@
     <!-- Reconnect backoff, with jitter. TLS and refused handshakes wait half to all of the maximum. -->
     <!-- <param name="reconnect-min-ms" value="250"/> -->
     <!-- <param name="reconnect-max-ms" value="4000"/> -->
-    <!-- New taps are refused above this many. -->
-    <!-- <param name="max-taps" value="500"/> -->
+    <!-- New taps are refused above this many. 200 is the most measured in real time (docs/LIMITS.md).
+         To raise it, up to 10000, run make load on your own hardware first. -->
+    <!-- <param name="max-taps" value="200"/> -->
     <!-- Largest text message accepted from a receiver. -->
     <!-- <param name="max-message-bytes" value="65536"/> -->
   </settings>

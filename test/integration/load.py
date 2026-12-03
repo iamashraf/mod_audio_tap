@@ -334,9 +334,9 @@ def main():
     result = {"case": CASE, "calls": N, "steady_seconds": SECONDS, "per_receiver": PER_RECEIVER,
               "cpus": os.cpu_count(), "service_tids": case.find_service_thread(),
               "fs_version": fs.api("version")}
-    # module defaults, apart from the test CA
+    # module defaults, apart from the test CA and max-taps, which must allow every call to be tapped
     assert configure(fs, ping_interval_s=None, ping_timeout_s=None, reconnect_min_ms=None,
-                     reconnect_max_ms=None) == "+OK"
+                     reconnect_max_ms=None, max_taps=max(N, 200)) == "+OK"
     phases = {"release": ("untapped", "tap"), "probe": ("tap", "probe_control"), "storm": ("storm",)}[BUILD]
     result["phases"] = [case.run_phase(kind) for kind in phases]
     result["rss_kb_end"] = rss_kb()
