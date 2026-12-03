@@ -68,15 +68,29 @@ void tap_capture_feed(tap_capture_t *c, const int16_t *pcm, size_t n, tap_emit_f
 	}
 }
 
+uint32_t tap_capture_gen(const tap_capture_t *c) { return c->gen; }
+
+int tap_capture_feed_at(tap_capture_t *c, uint32_t gen, const int16_t *pcm, size_t n, tap_emit_fn emit, void *ctx)
+{
+	if (gen != c->gen) { return -1; }
+	tap_capture_feed(c, pcm, n, emit, ctx);
+	return 0;
+}
+
 uint64_t tap_capture_ms(const tap_capture_t *c) { return to_ms(c, c->pos); }
 
 void tap_capture_pause(tap_capture_t *c)
 {
 	c->paused = 1;
 	c->fill = 0;
+	c->gen++;
 }
 
-void tap_capture_resume(tap_capture_t *c) { c->paused = 0; }
+void tap_capture_resume(tap_capture_t *c)
+{
+	c->paused = 0;
+	c->gen++;
+}
 
 /* For Emacs:
  * Local Variables:

@@ -80,6 +80,9 @@ typedef struct {
 /* Earliest time at or after now_ms for one more connect, at most cap per minute. Counts the connect. */
 uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap);
 
+/* At most per_sec calls in each second that starts at the first one: 1 allowed, 0 refused. Counts it. */
+int tap_rate_allow(tap_window_t *w, uint64_t now_ms, unsigned per_sec);
+
 /* xorshift64*. Seed with any value; 0 is replaced. For jitter only, never for secrets. */
 uint32_t tap_rand(uint64_t *state);
 

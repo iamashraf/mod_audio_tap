@@ -111,6 +111,7 @@ typedef struct tap_s {
 	/* Counters: any thread reads, the owner adds. */
 	atomic_uint_fast64_t frames_sent, bytes_sent, reconnects, events_dropped, dtmf_suppressed;
 	atomic_uint_fast64_t server_messages, invalid_server_messages, binary_rejected, drain_dropped;
+	atomic_uint_fast64_t server_events_dropped;
 
 	/* Media thread only (the bug callback; CLOSE is its last use). */
 	switch_audio_resampler_t *resampler;
@@ -130,7 +131,9 @@ typedef struct tap_s {
 	uint64_t rnd;
 	uint64_t next_connect_ms, deadline_ms, next_ping_ms, last_pong_ms, ping_sent_us, last_overrun_ms;
 	uint64_t overrun_reported;
-	int64_t last_seq_sent; /* -1 before the first frame */
+	uint64_t hard_deadline_ms; /* DRAINING: the connection is cut after this */
+	tap_window_t msg_rate;	   /* server_message events this second */
+	int64_t last_seq_sent;	   /* -1 before the first frame */
 	unsigned drained;
 	tap_rx_t rx;
 	char filter_error[TAP_ERROR_MAX]; /* why we ended or refused a connection ourselves */
@@ -148,6 +151,7 @@ typedef struct {
 	/* Totals. Live taps add theirs to these when freed. */
 	atomic_uint_fast64_t started, refused, frames_sent, frames_dropped, bytes_sent, reconnects, connect_failures;
 	atomic_uint_fast64_t server_stops, server_messages, invalid_server_messages, binary_rejected, events_dropped;
+	atomic_uint_fast64_t server_events_dropped;
 	atomic_uint_fast64_t dtmf_suppressed, ping_timeouts, drain_dropped;
 	atomic_uint_fast64_t format_errors; /* frames the media thread could not convert, dropped */
 	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */

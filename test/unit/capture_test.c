@@ -129,8 +129,31 @@ static void test_odd_rate(void)
 	assert(s.count == 50 && s.ts[49] == 980);
 }
 
+/* A frame read from the bug before a pause and resume, fed after them, belongs to the pause. */
+static void test_stale_generation(void)
+{
+	int16_t mem[320], next = 0;
+	tap_capture_t c;
+	sink_t s = {0};
+	int16_t pcm[320] = {0};
+	uint32_t gen;
+
+	assert(tap_capture_init(&c, 16000, 1, mem, sizeof(mem)) == 0);
+	gen = tap_capture_gen(&c);
+	assert(tap_capture_feed_at(&c, gen, pcm, 320, emit, &s) == 0 && s.count == 1);
+	gen = tap_capture_gen(&c);
+	tap_capture_pause(&c);
+	tap_capture_resume(&c);
+	assert(tap_capture_gen(&c) != gen);
+	/* read before the pause, fed after the resume: refused, clock untouched */
+	assert(tap_capture_feed_at(&c, gen, pcm, 320, emit, &s) == -1 && s.count == 1 && tap_capture_ms(&c) == 20);
+	feed(&c, &s, 320, &next);
+	assert(s.count == 2 && s.ts[1] == 20);
+}
+
 int main(void)
 {
+	test_stale_generation();
 	test_sizes();
 	test_reframe();
 	test_pause();

@@ -218,8 +218,21 @@ static void test_rx(void)
 	tap_rx_free(&rx);
 }
 
+static void test_rate(void)
+{
+	tap_window_t r = {0, 0};
+	int i, allowed = 0;
+
+	for (i = 0; i < 30; i++) { allowed += tap_rate_allow(&r, 1000 + (uint64_t)i, 20); }
+	assert(allowed == 20);
+	assert(!tap_rate_allow(&r, 1999, 20));
+	/* a new second */
+	assert(tap_rate_allow(&r, 2000, 20));
+}
+
 int main(void)
 {
+	test_rate();
 	test_conf_defaults();
 	test_conf_values();
 	test_conf_refused();

@@ -6,6 +6,7 @@ Modes:
   hostile  after the client's start: an unknown message, a binary frame, an oversized message,
            invalid JSON, a stop with a non-string reason, and a fragmented unknown message
   silent   accepts TCP and never answers the handshake (a connect that hangs)
+  flood    after the client's start: 100 unknown messages at once
 
 Prints "LISTENING <port>" on stderr when ready and a JSON summary on stdout at SIGTERM.
 """
@@ -31,6 +32,15 @@ async def hostile(ws, summary, big):
             await ws.send(json.dumps({"type": "stop", "reason": 5}))
             await ws.send(iter(['{"type":"fra', 'gmented"}']))
             summary["sent"] = 6
+
+
+async def flood(ws, summary):
+    async for message in ws:
+        summary["received"] += 1
+        if isinstance(message, str) and summary["received"] == 1:
+            for i in range(100):
+                await ws.send(json.dumps({"type": "note", "n": i}))
+            summary["sent"] = 100
 
 
 async def main(args):
@@ -66,6 +76,8 @@ async def main(args):
         summary["connections"] += 1
         if args.mode == "hostile":
             await hostile(ws, summary, args.big)
+        elif args.mode == "flood":
+            await flood(ws, summary)
         else:
             async for _ in ws:
                 summary["received"] += 1
@@ -80,7 +92,7 @@ async def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", choices=("noproto", "hostile", "silent"), required=True)
+    p.add_argument("--mode", choices=("noproto", "hostile", "silent", "flood"), required=True)
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--cert")
     p.add_argument("--key")

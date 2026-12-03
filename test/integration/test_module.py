@@ -292,7 +292,7 @@ def test_wrong_host(fs, ev):
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
-    assert "hostname" in reason or "cert" in reason or "tls" in reason, reason
+    assert "tls=hostname" in reason, reason
     hangup(fs, uuid)
     rx.stop()
 
@@ -352,7 +352,8 @@ def test_bearer(fs, ev):
     assert rejected_during_wrong <= summary["rejected_401"] <= rejected_during_wrong + 1
     assert TOKEN not in st
     assert TOKEN not in ev.log_text()
-    assert all(TOKEN not in json.dumps(e) for e in ev.events)
+    # API events carry api arguments, options included: see test_api_arguments_reach_api_events
+    assert all(TOKEN not in json.dumps(e) for e in ev.events if e.get("Event-Name") != "API")
 
 
 def test_reconnect_and_resume(fs, ev):
@@ -705,6 +706,112 @@ def test_hostile_server(fs, ev):
     server.stop()
 
 
+def test_server_message_flood(fs, ev):
+    """A receiver sending many messages at once: server_message events are capped per tap, drops counted."""
+    server = odd("flood")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(server.port)) == "+OK"
+    wait_for(lambda: status(fs, uuid)["server_messages"] == 100, what="all messages read")
+    time.sleep(1)
+    st = status(fs, uuid)
+    events = ev.matching("server_message", uuid)
+    assert len(events) <= 20 and st["server_events_dropped"] == 100 - len(events), (len(events), st)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    server.stop()
+
+
+def test_stop_with_receiver_not_reading(fs, ev):
+    """stop while the receiver reads nothing and the socket is full: the tap still ends, in bounded time.
+    The ping timeout is long here, so only the drain's own deadline can end it."""
+    assert configure(fs, ping_interval_s=5, ping_timeout_s=60) == "+OK"
+    stall = receiver("stall-stop", "--stall-after", "5")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(stall.port)) == "+OK"
+    stall.wait_line("FAULT stall")
+    # half a second backed up in the ring: the socket takes nothing more
+    wait_for(lambda: status(fs, uuid)["buffered_frames"] > 25, 20, what="a full socket")
+    assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+    stopped = time.monotonic()
+    ev.wait("stopped", uuid, timeout=15)
+    assert time.monotonic() - stopped < 8  # drain 2 s + close 2 s, or the ping timeout (3 s here)
+    assert exists(fs, uuid)
+    no_taps(fs)
+    hangup(fs, uuid)
+    stall.stop()
+
+
+def test_pause_flicker(fs, ev):
+    """Many pause/resume pairs back to back while audio flows: no paused audio ever reaches the receiver."""
+    rx = receiver("flicker")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    for _ in range(40):
+        assert fs.api(f"audio_tap {uuid} pause") == "+OK"
+        assert fs.api(f"audio_tap {uuid} resume") == "+OK"
+        time.sleep(0.05)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert conn["event_count"] == 80
+
+
+def test_api_arguments_reach_api_events(fs, ev):
+    """FreeSWITCH puts every api command and its arguments in an API event: a token passed in start options
+    is visible to event socket listeners (documented); one from the config is not."""
+    secret = "opt-" + TOKEN
+    seen = len(ev.events)
+    token_file = OUT / "api-token"
+    token_file.write_text(TOKEN)
+    rx = receiver("api-events", "--token-file", str(token_file))
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"auth": {"bearer": secret}}) == "+OK"
+    wait_for(lambda: any(secret in json.dumps(e) for e in ev.api_events()), what="the API event")
+    hangup(fs, uuid)
+    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    rx.stop()
+    leaked = [e for e in ev.events[seen:] if TOKEN in json.dumps(e).replace(secret, "")]
+    assert not leaked, leaked[:1]
+    assert TOKEN not in ev.log_text().replace(secret, "")
+
+
+def test_soak(fs, ev):
+    """Start/stop and reconnect cycles: FreeSWITCH's resident memory stays flat (IT_SOAK cycles)."""
+    cycles = int(os.environ.get("IT_SOAK", "0"))
+    if not cycles:
+        pytest.skip("IT_SOAK not set")
+    rx = receiver("soak", "--drop-after", "10", "--fault-connections", "0")
+
+    def rss():
+        return int(re.search(r"VmRSS:\s+(\d+)", Path("/proc/1/status").read_text()).group(1))
+
+    def cycle(n):
+        for _ in range(n):
+            uuid = call(fs)
+            assert start(fs, uuid, wss(rx.port)) == "+OK"
+            ev.wait("connect", uuid)
+            time.sleep(0.5)  # a drop and a reconnect or two
+            assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+            hangup(fs, uuid)
+            ev.wait("stopped", uuid)
+        no_taps(fs)
+
+    cycle(20)  # warm up pools and caches
+    before = rss()
+    cycle(cycles)
+    after = rss()
+    print(f"soak: {cycles} cycles, VmRSS {before} kB -> {after} kB")
+    rx.stop()
+    assert after - before < 8 * 1024, (before, after)
+
+
 def test_record_session_coexists(fs, ev):
     """record_session and a tap on the same channel: both complete."""
     rx = receiver("record")
@@ -726,6 +833,8 @@ def test_record_session_coexists(fs, ev):
 
 def test_hangup_in_every_state(fs, ev):
     """Hang up while connecting, reconnecting, connected, paused and stopping: every tap is freed."""
+    # a long ping timeout, so the stalled receiver is still connected when the stop comes
+    assert configure(fs, ping_interval_s=5, ping_timeout_s=60) == "+OK"
     silent = odd("silent")
     stall = receiver("stall", "--stall-after", "5")
     fine = receiver("states")
@@ -745,6 +854,8 @@ def test_hangup_in_every_state(fs, ev):
             assert fs.api(f"audio_tap {uuid} pause") == "+OK"
         if action == "stop":
             stall.wait_line("FAULT stall")
+            # the socket is full once frames back up in the tap's ring
+            wait_for(lambda: status(fs, uuid)["buffered_frames"] > 25, 20, what="a full socket")
             assert fs.api(f"audio_tap {uuid} stop default draining") == "+OK"
         if state == "reconnecting":
             ev.wait("connect_failed", uuid)
@@ -811,6 +922,8 @@ def test_refused_starts(fs):
     assert start(fs, uuid, wss(1), {"headers": {"Host": "x"}}).startswith("-ERR")
     assert fs.api(f"audio_tap {uuid} start {wss(1)} {{not json").startswith("-ERR")
     assert fs.api(f"audio_tap {uuid} stop default bad\x01reason").startswith("-ERR")
+    long_host = ".".join(["a" * 60, "b" * 60, "c" * 20])
+    assert "127" in start(fs, uuid, f"wss://{long_host}/x")
     assert stats(fs)["taps_started"] == before
 
 

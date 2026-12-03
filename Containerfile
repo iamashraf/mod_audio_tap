@@ -53,7 +53,9 @@ RUN --mount=type=tmpfs,target=/usr/src \
       || { tail -80 /usr/src/build.log; false; }; }
 
 # One service thread, so LWS_MAX_SMP stays at its default of 1. The module is only a client:
-# no server and no HTTP/2. Same hardening as the module itself.
+# no server and no HTTP/2. Async DNS: a lookup never blocks the one service thread (it reads
+# /etc/hosts first). No digest auth: it stalls on a 401 that names a scheme. No secure streams: unused,
+# and they add a default vhost. Same hardening as the module itself.
 RUN --mount=type=tmpfs,target=/usr/src \
     : "${LWS_VERSION:?build with make}" "${LWS_COMMIT:?build with make}" \
  && git ls-remote https://github.com/warmcat/libwebsockets "refs/tags/$LWS_VERSION" "refs/tags/$LWS_VERSION^{}" \
@@ -62,6 +64,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && { { cmake -S /usr/src/lws -B /usr/src/lws/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
           -DLWS_WITH_SSL=ON -DLWS_IPV6=ON -DLWS_WITHOUT_EXTENSIONS=ON -DLWS_WITH_STATIC=OFF \
           -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITH_MINIMAL_EXAMPLES=OFF -DLWS_WITHOUT_SERVER=ON -DLWS_WITH_HTTP2=OFF \
+          -DLWS_WITH_SYS_ASYNC_DNS=ON -DLWS_WITH_HTTP_DIGEST_AUTH=OFF -DLWS_WITH_SECURE_STREAMS=OFF \
           -DCMAKE_C_FLAGS="-fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Werror=format-security" \
           -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
         && cmake --build /usr/src/lws/build -j"$(nproc)" && cmake --install /usr/src/lws/build; } >/usr/src/build.log 2>&1 \

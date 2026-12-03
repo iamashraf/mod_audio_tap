@@ -204,6 +204,17 @@ uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap)
 	return w->start_ms;
 }
 
+int tap_rate_allow(tap_window_t *w, uint64_t now_ms, unsigned per_sec)
+{
+	if (w->count == 0 || now_ms < w->start_ms || now_ms - w->start_ms >= 1000) {
+		w->start_ms = now_ms;
+		w->count = 0;
+	}
+	if (w->count >= per_sec) { return 0; }
+	w->count++;
+	return 1;
+}
+
 uint32_t tap_rand(uint64_t *state)
 {
 	uint64_t x = *state ? *state : 0x9e3779b97f4a7c15ULL;

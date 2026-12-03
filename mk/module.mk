@@ -29,6 +29,7 @@ IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
 IT_SECONDS ?= 30
 IT_CONCURRENT ?= 50
+IT_SOAK ?= 0
 PYTEST_IT ?=
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
 	--security-opt no-new-privileges --read-only --tmpfs /tmp \
@@ -53,8 +54,9 @@ it-setup: it-image
 integration: image it-setup
 	$(IT_FS_RUN)
 	mkdir -p build/it
-	$(PODMAN) run --rm --network container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
-		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) -e IT_CONCURRENT=$(IT_CONCURRENT) \
+	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
+		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) \
+		-e IT_CONCURRENT=$(IT_CONCURRENT) -e IT_SOAK=$(IT_SOAK) \
 		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) \
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) test_module.py; \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
@@ -65,8 +67,10 @@ integration: image it-setup
 # -vg keeps modules mapped at shutdown (src/switch_loadable_module.c do_shutdown, SCF_VG), so their frames
 # keep their names in the report.
 VG_IMAGE := localhost/mod_audio_tap-valgrind:$(FS_VERSION:v%=%)
-VG_FLAGS := --tool=memcheck --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite \
-	--num-callers=30 --error-limit=no --log-file=/it/out/valgrind.log
+VG_TOOL ?= memcheck
+VG_FLAGS_memcheck := --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite
+VG_FLAGS_helgrind :=
+VG_FLAGS := --tool=$(VG_TOOL) $(VG_FLAGS_$(VG_TOOL)) --num-callers=30 --error-limit=no --log-file=/it/out/$(VG_TOOL).log
 
 valgrind: image it-setup
 	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
@@ -76,13 +80,17 @@ valgrind: image it-setup
 		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp \
 		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) python -B valgrind_run.py; \
 	rc=$$?; $(PODMAN) wait $(IT_FS) >/dev/null; $(PODMAN) logs $(IT_FS) > build/it/freeswitch-valgrind.log 2>&1; \
-	$(PODMAN) run --rm -v $(IT_VOLUME):/it:ro $(IT_IMAGE) cat /it/out/valgrind.log > build/it/valgrind.log; \
+	$(PODMAN) run --rm -v $(IT_VOLUME):/it:ro $(IT_IMAGE) cat /it/out/$(VG_TOOL).log > build/it/$(VG_TOOL).log; \
 	$(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
+
+# The same run under helgrind (lock order and data races). Report: build/it/helgrind.log
+helgrind:
+	$(MAKE) --no-print-directory valgrind VG_TOOL=helgrind
 
 it-fs:
 	$(IT_FS_RUN)
 
-.PHONY: valgrind it-fs
+.PHONY: valgrind helgrind it-fs
 
 # cppcheck on the glue files, against the headers of the base image (FreeSWITCH, lws, OpenSSL).
 # The core lint covers the pure files; these need FreeSWITCH to compile, which the image build does

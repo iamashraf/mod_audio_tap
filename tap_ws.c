@@ -37,6 +37,8 @@
 #define SCRATCH (LWS_PRE + 32768)
 /* Socket send buffer: 0.4 s of 16 kHz stereo. The kernel doubles it for its own bookkeeping. */
 #define TAP_SNDBUF 32768
+/* server_message events per tap and second; the rest are counted and dropped */
+#define TAP_SERVER_EVENTS_PER_S 20
 
 _Static_assert(TAP_HDR_LEN + 48000 / 50 * 2 * 2 <= SCRATCH - LWS_PRE, "the largest audio frame fits");
 _Static_assert(TAP_OPTIONS_MAX + 4 * TAP_TEXT_MAX + 1024 <= SCRATCH - LWS_PRE, "the largest start fits");
@@ -59,6 +61,7 @@ static struct {
 	unsigned vhost_seq;
 	lws_sorted_usec_list_t tick;
 	int module_locked; /* holds a read lock on the module so `unload` without -f is refused */
+	int inited;		   /* the reload mutex and cond exist */
 	unsigned char scratch[SCRATCH];
 	tap_node_t *snap[TAP_MAX_TAPS_LIMIT];
 	/* Reload hand-off, guarded by reload_mutex. */
@@ -225,11 +228,15 @@ static void want_write(tap_t *t)
  * FreeSWITCH process at `unload mod_audio_tap`. lws uses a provided context as it is and never frees it
  * (lib/tls/tls-client.c lws_context_init_client_ssl); it still sets SSL_VERIFY_PEER and the hostname
  * check on every connection (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create). */
+/* An encrypted key would make OpenSSL ask on the console, blocking the thread: refuse it instead. */
+static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
+
 static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 {
 	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
 	const char *why = NULL;
 
+	if (ctx) { SSL_CTX_set_default_passwd_cb(ctx, no_passphrase); }
 	if (!ctx) {
 		why = "cannot create a TLS context";
 	} else if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)) {
@@ -425,6 +432,8 @@ static void begin_drain(tap_t *t, uint64_t now)
 {
 	set_state(t, TAP_ST_DRAINING);
 	t->deadline_ms = now + TAP_DRAIN_MS;
+	/* a receiver that reads nothing never makes the socket writable: cut it off after this */
+	t->hard_deadline_ms = t->deadline_ms + TAP_CLOSE_MS;
 	/* the receiver asked to stop: no more audio */
 	t->drained = t->server_stopped ? TAP_DRAIN_FRAMES : 0;
 	want_write(t);
@@ -770,8 +779,13 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 		break;
 	case TAP_SRV_OTHER:
 		TAP_COUNT(t, server_messages, 1);
-		/* validated JSON, passed on whole for ESL listeners; never acted on */
-		tap_fire(t, "server_message", msg);
+		/* validated JSON, passed on whole for ESL listeners; never acted on. Capped per tap, so a receiver
+		 * cannot flood FreeSWITCH's event queue. */
+		if (tap_rate_allow(&t->msg_rate, now_ms(), TAP_SERVER_EVENTS_PER_S)) {
+			tap_fire(t, "server_message", msg);
+		} else {
+			TAP_COUNT(t, server_events_dropped, 1);
+		}
 		break;
 	case TAP_SRV_INVALID:
 	default:
@@ -893,19 +907,7 @@ static void step(tap_t *t, uint64_t now)
 		if (stop) {
 			kill_conn(t);
 		} else if (now >= t->deadline_ms && !t->filter_error[0]) {
-			char code[64];
-
-			/* lws built with digest auth stops at a 401 that names a scheme and waits
-			 * (lib/roles/http/client/client-http.c lws_client_interpret_server_handshake). The status is
-			 * still in the header table. */
-			if (t->wsi && lws_hdr_copy(t->wsi, code, sizeof(code), WSI_TOKEN_HTTP) > 0 && !strncmp(code, "401", 3)) {
-				(void)snprintf(t->filter_error, sizeof(t->filter_error), "HS: ws upgrade unauthorized (401)");
-				t->filter_refused = 1;
-			} else {
-				(void)snprintf(t->filter_error, sizeof(t->filter_error), "connect timeout");
-				switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_DEBUG,
-								  "audio_tap %s: connect timeout, status [%s]\n", t->node.name, code);
-			}
+			(void)snprintf(t->filter_error, sizeof(t->filter_error), "connect timeout");
 			kill_conn(t);
 		}
 		break;
@@ -932,6 +934,12 @@ static void step(tap_t *t, uint64_t now)
 		if (more || t->ping_due) { want_write(t); }
 		break;
 	case TAP_ST_DRAINING:
+		if (now >= t->hard_deadline_ms || now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
+			/* never writable again: no stop can be sent, the call is over for this connection */
+			if (!t->filter_error[0]) { (void)snprintf(t->filter_error, sizeof(t->filter_error), "drain timeout"); }
+			kill_conn(t);
+			break;
+		}
 		/* a receiver too slow to take the drain still gets its stop */
 		if (now >= t->deadline_ms) { t->drained = TAP_DRAIN_FRAMES; }
 		want_write(t);
@@ -1078,69 +1086,13 @@ switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
 	return r == RELOAD_OK ? SWITCH_STATUS_SUCCESS : r == RELOAD_ASKED ? SWITCH_STATUS_TIMEOUT : SWITCH_STATUS_FALSE;
 }
 
-switch_status_t tap_ws_start(const tap_conf_t *conf)
+/* Frees whatever tap_ws_start made. The service thread must have ended. */
+static void teardown(void)
 {
-	struct lws_context_creation_info info;
-	switch_threadattr_t *attr = NULL;
-	char err[128] = "";
-
-	memset(&ws, 0, sizeof(ws));
-	if (pthread_mutex_init(&ws.reload_mutex, NULL) || pthread_cond_init(&ws.reload_cond, NULL)) {
-		return SWITCH_STATUS_FALSE;
-	}
-	/* process wide, like every lws setting of this kind */
-	lws_set_log_level(LLL_ERR | LLL_WARN, lws_log);
-	memset(&info, 0, sizeof(info));
-	/* No LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT: see tls_new. FreeSWITCH has initialised OpenSSL. */
-	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS;
-	info.port = CONTEXT_PORT_NO_LISTEN;
-	info.count_threads = 1;
-	info.pt_serv_buf_size = SERV_BUF;
-	ws.ctx = lws_create_context(&info);
-	if (!ws.ctx) {
-		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "audio_tap: cannot create the lws context\n");
-		return SWITCH_STATUS_FALSE;
-	}
-	ws.vhosts = vhost_new(conf, err, sizeof(err));
-	if (!ws.vhosts) {
-		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "audio_tap: %s\n", err);
+	if (ws.ctx) {
+		/* Closes what is still open. Its callbacks run here: conn_end marks those taps finished. */
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;
-		return SWITCH_STATUS_FALSE;
-	}
-	atomic_store(&ws.running, 1);
-	switch_threadattr_create(&attr, tap_globals.pool);
-	switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
-	if (switch_thread_create(&ws.thread, attr, service_run, NULL, tap_globals.pool) != SWITCH_STATUS_SUCCESS) {
-		atomic_store(&ws.running, 0);
-		lws_context_destroy(ws.ctx);
-		ws.ctx = NULL;
-		return SWITCH_STATUS_FALSE;
-	}
-	return SWITCH_STATUS_SUCCESS;
-}
-
-void tap_ws_stop(void)
-{
-	switch_status_t st;
-	size_t count, i;
-
-	if (!ws.ctx) { return; }
-	if (ws.thread) {
-		atomic_store(&ws.running, 0);
-		lws_cancel_service(ws.ctx);
-		switch_thread_join(&st, ws.thread);
-		ws.thread = NULL;
-	}
-	/* Closes what is still open. Its callbacks run here: conn_end marks those taps finished. */
-	lws_context_destroy(ws.ctx);
-	ws.ctx = NULL;
-	count = tap_reg_snapshot(&tap_globals.reg, ws.snap, TAP_MAX_TAPS_LIMIT);
-	for (i = 0; i < count; i++) {
-		tap_t *t = (tap_t *)ws.snap[i];
-
-		if (t->state != TAP_ST_DONE) { finish(t); }
-		if (tap_reg_unlink_if_done(&tap_globals.reg, &t->node)) { tap_discard(t); }
 	}
 	while (ws.vhosts) {
 		tap_vhost_t *v = ws.vhosts;
@@ -1150,8 +1102,89 @@ void tap_ws_stop(void)
 		SSL_CTX_free(v->tls);
 		free(v);
 	}
-	pthread_cond_destroy(&ws.reload_cond);
-	pthread_mutex_destroy(&ws.reload_mutex);
+	/* lws keeps the log function process wide: it must not point into unloaded code */
+	lws_set_log_level(LLL_ERR | LLL_WARN, lwsl_emit_stderr);
+	if (ws.inited) {
+		pthread_cond_destroy(&ws.reload_cond);
+		pthread_mutex_destroy(&ws.reload_mutex);
+		ws.inited = 0;
+	}
+}
+
+switch_status_t tap_ws_start(const tap_conf_t *conf)
+{
+	struct lws_context_creation_info info;
+	switch_threadattr_t *attr = NULL;
+	char err[128] = "";
+
+	memset(&ws, 0, sizeof(ws));
+	if (pthread_mutex_init(&ws.reload_mutex, NULL)) { return SWITCH_STATUS_FALSE; }
+	if (pthread_cond_init(&ws.reload_cond, NULL)) {
+		pthread_mutex_destroy(&ws.reload_mutex);
+		return SWITCH_STATUS_FALSE;
+	}
+	ws.inited = 1;
+	/* process wide, like every lws setting of this kind; restored by teardown */
+	lws_set_log_level(LLL_ERR | LLL_WARN, lws_log);
+	memset(&info, 0, sizeof(info));
+	/* No LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT: see tls_new. FreeSWITCH has initialised OpenSSL. */
+	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS;
+	info.port = CONTEXT_PORT_NO_LISTEN;
+	info.count_threads = 1;
+	info.pt_serv_buf_size = SERV_BUF;
+	ws.ctx = lws_create_context(&info);
+	if (!ws.ctx) {
+		(void)snprintf(err, sizeof(err), "cannot create the lws context");
+	} else if (!(ws.vhosts = vhost_new(conf, err, sizeof(err)))) {
+		/* err is set */
+	} else {
+		atomic_store(&ws.running, 1);
+		switch_threadattr_create(&attr, tap_globals.pool);
+		switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+		if (switch_thread_create(&ws.thread, attr, service_run, NULL, tap_globals.pool) == SWITCH_STATUS_SUCCESS) {
+			return SWITCH_STATUS_SUCCESS;
+		}
+		atomic_store(&ws.running, 0);
+		ws.thread = NULL;
+		(void)snprintf(err, sizeof(err), "cannot start the service thread");
+	}
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "audio_tap: %s\n", err);
+	teardown();
+	return SWITCH_STATUS_FALSE;
+}
+
+void tap_ws_stop(void)
+{
+	switch_status_t st;
+	size_t count, i;
+	tap_node_t *n;
+
+	if (!ws.inited) { return; }
+	if (ws.thread) {
+		atomic_store(&ws.running, 0);
+		lws_cancel_service(ws.ctx);
+		switch_thread_join(&st, ws.thread);
+		ws.thread = NULL;
+	}
+	if (ws.ctx) {
+		lws_context_destroy(ws.ctx);
+		ws.ctx = NULL;
+	}
+	/* wake-ups nobody will serve: a queued tap is never unlinked */
+	for (n = tap_reg_take_wakes(&tap_globals.reg); n;) {
+		tap_node_t *next = n->wake_next;
+
+		tap_reg_woken(n);
+		n = next;
+	}
+	count = tap_reg_snapshot(&tap_globals.reg, ws.snap, TAP_MAX_TAPS_LIMIT);
+	for (i = 0; i < count; i++) {
+		tap_t *t = (tap_t *)ws.snap[i];
+
+		if (t->state != TAP_ST_DONE) { finish(t); }
+		if (tap_reg_unlink_if_done(&tap_globals.reg, &t->node)) { tap_discard(t); }
+	}
+	teardown();
 }
 
 /* For Emacs:

@@ -79,7 +79,7 @@ class Listener(threading.Thread):
     def __init__(self, password):
         super().__init__(daemon=True)
         self.conn = Connection(password)
-        self.conn.sock.sendall(b"event plain CUSTOM audio_tap::connect audio_tap::connect_failed "
+        self.conn.sock.sendall(b"event plain API CUSTOM audio_tap::connect audio_tap::connect_failed "
                                b"audio_tap::disconnect audio_tap::reconnect audio_tap::overrun "
                                b"audio_tap::server_message audio_tap::stopped\n\n")
         self.conn.read()
@@ -124,6 +124,11 @@ class Listener(threading.Thread):
                 if left <= 0:
                     raise AssertionError(f"no audio_tap::{name} event (have {len(found)} of {count})")
                 self.cond.wait(left)
+
+    def api_events(self):
+        """API events: FreeSWITCH fires one per api command, with its arguments."""
+        with self.cond:
+            return [e for e in self.events if e.get("Event-Name") == "API"]
 
     def log_text(self):
         with self.cond:

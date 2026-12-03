@@ -24,6 +24,9 @@
          <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
          (or vars.xml) and use value="$${audio_tap_token}". -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
+    <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable: FreeSWITCH sends
+         every api command with its arguments in an API event to all event socket listeners, logs dialplan
+         application arguments, and puts channel variables in channel events and CDRs. -->
 
     <!-- <param name="connect-timeout-ms" value="3000"/> -->
     <!-- WebSocket pings; no pong for ping-timeout-s means reconnect. -->

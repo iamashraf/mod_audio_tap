@@ -22,7 +22,9 @@
 #include "tap_ws.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifndef TAP_VERSION
 #define TAP_VERSION "0.0.0"
@@ -48,6 +50,10 @@ tap_globals_t tap_globals;
 static const char *const subclasses[] = {
 	"audio_tap::connect", "audio_tap::connect_failed", "audio_tap::disconnect", "audio_tap::reconnect",
 	"audio_tap::overrun", "audio_tap::server_message", "audio_tap::stopped"};
+
+/* Set when an unload had to leave media bugs attached: the code stays mapped, the state stays live, and a
+ * later load would wipe that state under them. Outside tap_globals, so a load cannot clear it. */
+static atomic_int stuck;
 
 /* Event handlers, bound at load. Load and shutdown only. */
 static switch_event_node_t *dtmf_node, *hold_node, *unhold_node;
@@ -149,6 +155,8 @@ static void on_channel_event(switch_event_t *event)
 typedef struct {
 	tap_t *t;
 	int pushed;
+	uint32_t gen; /* pause generation when this callback began */
+	int stale;	  /* a pause or resume came in during the callback */
 } push_ctx_t;
 
 /* Under t->mutex, from tap_capture_feed. */
@@ -198,9 +206,10 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 		pcm = t->resampler->to;
 	}
 	pthread_mutex_lock(&t->mutex);
-	tap_capture_feed(&t->cap, pcm, samples, push_frame, ctx);
+	/* Read outside the lock: a pause and resume in between would make it look like post-resume audio. */
+	ctx->stale = tap_capture_feed_at(&t->cap, ctx->gen, pcm, samples, push_frame, ctx) != 0;
 	pthread_mutex_unlock(&t->mutex);
-	return 1;
+	return !ctx->stale;
 }
 
 /* Keeps the longest media callback seen: evidence that the media thread is never held up. */
@@ -216,7 +225,8 @@ static void media_time(switch_time_t began)
 static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 {
 	switch_time_t began = switch_time_now();
-	push_ctx_t ctx = {t, 0};
+	push_ctx_t ctx = {t, 0, 0, 0};
+	switch_codec_implementation_t impl = {0};
 	int flush;
 
 	/* finished: the receiver stopped the tap or it gave up; returning false prunes the bug */
@@ -224,7 +234,16 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 	pthread_mutex_lock(&t->mutex);
 	flush = t->flush_bug;
 	t->flush_bug = 0;
+	ctx.gen = tap_capture_gen(&t->cap);
 	pthread_mutex_unlock(&t->mutex);
+	/* A packet larger than our buffer is refused by the core every time and would pile up in the bug
+	 * (src/switch_core_media_bug.c switch_core_media_bug_read, "frame buffer too small"): drop it, count it. */
+	switch_core_session_get_read_impl(switch_core_media_bug_get_session(bug), &impl);
+	if (impl.decoded_bytes_per_packet > sizeof(t->raw) / 2) {
+		atomic_fetch_add(&tap_globals.format_errors, 1);
+		switch_core_media_bug_flush(bug);
+		return SWITCH_TRUE;
+	}
 	if (flush) {
 		/* After a resume: what the bug still holds, and the resampler's history, were captured while
 		 * paused. The bug's mutexes are recursive, and this callback runs holding the read one
@@ -238,6 +257,11 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 	 * empty, also while paused, so paused audio is consumed here and never comes out later. */
 	if (bug_take(t, bug, SWITCH_FALSE, &ctx)) {
 		while (bug_take(t, bug, SWITCH_TRUE, &ctx)) {}
+	}
+	if (ctx.stale) {
+		/* what is left was read with the old generation's audio around it: empty it now */
+		switch_core_media_bug_flush(bug);
+		if (t->resampler) { switch_resample_destroy(&t->resampler); }
 	}
 	if (ctx.pushed) { tap_ws_wake(t); }
 	media_time(began);
@@ -403,6 +427,12 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		}
 	}
 	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }
+	/* lws keeps the name it verifies in 128 bytes and would check a cut one
+	 * (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create) */
+	if (strlen(url.host) > 127) {
+		(void)snprintf(err, errlen, "host name longer than 127 characters");
+		goto refused;
+	}
 	if (!url.tls && !conf->allow_insecure) {
 		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
 		goto refused;
@@ -458,8 +488,9 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	} else {
 		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM; /* mixed by the core */
 	}
-	if (switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback, t, 0, flags, &bug) !=
-		SWITCH_STATUS_SUCCESS) {
+	/* an unload that began after the first check: never attach (the unload also retries its stops) */
+	if (!atomic_load(&tap_globals.accepting) || switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback,
+																		  t, 0, flags, &bug) != SWITCH_STATUS_SUCCESS) {
 		(void)snprintf(err, errlen, "cannot attach the media bug");
 		pthread_mutex_lock(&t->mutex);
 		t->stop_requested = 1;
@@ -551,6 +582,7 @@ static char *status_json(tap_t *t)
 	cJSON_AddNumberToObject(o, "server_messages", (double)atomic_load(&t->server_messages));
 	cJSON_AddNumberToObject(o, "invalid_server_messages", (double)atomic_load(&t->invalid_server_messages));
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&t->binary_rejected));
+	cJSON_AddNumberToObject(o, "server_events_dropped", (double)atomic_load(&t->server_events_dropped));
 	out = cJSON_PrintUnformatted(o);
 	cJSON_Delete(o);
 	return out;
@@ -577,6 +609,7 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "server_messages", (double)atomic_load(&g->server_messages));
 	cJSON_AddNumberToObject(o, "invalid_server_messages", (double)atomic_load(&g->invalid_server_messages));
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&g->binary_rejected));
+	cJSON_AddNumberToObject(o, "server_events_dropped", (double)atomic_load(&g->server_events_dropped));
 	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
 	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
 	cJSON_AddNumberToObject(o, "format_errors", (double)atomic_load(&g->format_errors));
@@ -594,23 +627,24 @@ static char *stats_json(void)
 static switch_status_t check_file(const char *path, const char *param, int secret, char *err, size_t errlen)
 {
 	struct stat st;
-	FILE *f;
+	const char *why = NULL;
+	int fd;
 
 	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
-	if (stat(path, &st) || !S_ISREG(st.st_mode)) {
-		(void)snprintf(err, errlen, "%s is not a file", param);
+	/* checked on the open file, so what is checked is what was opened */
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+	if (fd < 0) {
+		why = "cannot be read";
+	} else if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+		why = "is not a file";
+	} else if (secret && (st.st_mode & S_IRWXO)) {
+		why = "must not be accessible to other users";
+	}
+	if (fd >= 0) { close(fd); }
+	if (why) {
+		(void)snprintf(err, errlen, "%s %s", param, why);
 		return SWITCH_STATUS_FALSE;
 	}
-	if (secret && (st.st_mode & S_IRWXO)) {
-		(void)snprintf(err, errlen, "%s must not be accessible to other users", param);
-		return SWITCH_STATUS_FALSE;
-	}
-	f = fopen(path, "r");
-	if (!f) {
-		(void)snprintf(err, errlen, "%s cannot be read", param);
-		return SWITCH_STATUS_FALSE;
-	}
-	fclose(f);
 	return SWITCH_STATUS_SUCCESS;
 }
 
@@ -858,7 +892,9 @@ SWITCH_STANDARD_API(audio_tap_api)
 	p = buf;
 	first = next_word(&p);
 	verb = next_word(&p);
-	if (first && !verb && !strcmp(first, "version")) {
+	if (!atomic_load(&tap_globals.accepting) && !(first && !verb && !strcmp(first, "version"))) {
+		stream->write_function(stream, "-ERR module is stopping\n");
+	} else if (first && !verb && !strcmp(first, "version")) {
 		stream->write_function(stream, "%s\n", TAP_VERSION);
 	} else if (first && !verb && !strcmp(first, "stats")) {
 		char *json = stats_json();
@@ -930,6 +966,11 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	tap_conf_t *conf;
 	size_t i;
 
+	if (atomic_load(&stuck)) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_CRIT,
+						  "mod_audio_tap not loaded: an earlier unload left media bugs attached; restart FreeSWITCH\n");
+		return SWITCH_STATUS_FALSE;
+	}
 	/* a load after an unload starts from nothing */
 	memset(&tap_globals, 0, sizeof(tap_globals));
 	dtmf_node = hold_node = unhold_node = NULL;
@@ -993,8 +1034,9 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	return SWITCH_STATUS_SUCCESS;
 }
 
-/* Bugs whose CLOSE has not run yet. */
-static size_t open_bugs(void)
+/* Asks every tap whose bug has not closed to stop, again on each call: a start racing the unload may
+ * have listed its tap, or attached its bug, after the previous call. Returns how many are still open. */
+static size_t stop_open_bugs(void)
 {
 	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
 	size_t n, i, open = 0;
@@ -1002,7 +1044,10 @@ static size_t open_bugs(void)
 	if (!all) { return 1; }
 	n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT);
 	for (i = 0; i < n; i++) {
-		open += !(atomic_load(&all[i]->released) & TAP_HOLD_BUG);
+		if (!(atomic_load(&all[i]->released) & TAP_HOLD_BUG)) {
+			request_stop((tap_t *)all[i], "shutdown");
+			open += !(atomic_load(&all[i]->released) & TAP_HOLD_BUG);
+		}
 		tap_reg_put(&tap_globals.reg, all[i]);
 	}
 	free(all);
@@ -1011,24 +1056,15 @@ static size_t open_bugs(void)
 
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown)
 {
-	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
 	size_t waited;
 
 	atomic_store(&tap_globals.accepting, 0);
 	unbind_events();
 	switch_console_set_complete("del audio_tap");
-	if (all) {
-		size_t n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT), i;
-
-		for (i = 0; i < n; i++) {
-			request_stop((tap_t *)all[i], "shutdown");
-			tap_reg_put(&tap_globals.reg, all[i]);
-		}
-		free(all);
-	}
 	/* No bug may call into this code once it is unmapped. */
-	for (waited = 0; open_bugs() && waited < SHUTDOWN_BUG_MS; waited += 50) { switch_yield(50000); }
-	if (open_bugs()) {
+	for (waited = 0; stop_open_bugs() && waited < SHUTDOWN_BUG_MS; waited += 50) { switch_yield(50000); }
+	if (stop_open_bugs()) {
+		atomic_store(&stuck, 1);
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_CRIT,
 						  "mod_audio_tap: media bugs still attached, the module stays in memory\n");
 		return SWITCH_STATUS_NOUNLOAD;

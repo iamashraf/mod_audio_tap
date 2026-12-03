@@ -38,6 +38,7 @@ typedef struct {
 	uint64_t frame_start; /* pos of the first sample in frame */
 	size_t fill;		  /* samples per channel in frame */
 	int paused;
+	uint32_t gen; /* moves on at every pause and resume */
 	int16_t *frame;
 } tap_capture_t;
 
@@ -48,6 +49,11 @@ int tap_capture_init(tap_capture_t *c, int rate, int channels, int16_t *mem, siz
 /* n samples per channel of interleaved PCM in. emit runs once per completed frame, with the time of
  * its first sample. Nothing is emitted while paused. */
 void tap_capture_feed(tap_capture_t *c, const int16_t *pcm, size_t n, tap_emit_fn emit, void *ctx);
+/* The pause generation now. Sample it before reading audio outside the lock. */
+uint32_t tap_capture_gen(const tap_capture_t *c);
+/* tap_capture_feed for audio read while the generation was gen. -1, and nothing fed or counted, if a
+ * pause or resume came in between: that audio may hold paused speech. */
+int tap_capture_feed_at(tap_capture_t *c, uint32_t gen, const int16_t *pcm, size_t n, tap_emit_fn emit, void *ctx);
 /* The clock, in ms since the tap started. */
 uint64_t tap_capture_ms(const tap_capture_t *c);
 /* Pause drops the frame being built: it would hold audio from both sides of the pause. */
