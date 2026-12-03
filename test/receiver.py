@@ -417,6 +417,8 @@ class Connection:
 
     def open_wav(self, rate, channels):
         self.rate, self.channels = rate, channels
+        if self.receiver.args.no_wav:
+            return
         # The name never contains anything the client sent.
         self.wav_path = self.receiver.out / f"conn-{self.number:03d}.wav"
         self.wav = wave.open(str(self.wav_path), "wb")
@@ -653,6 +655,7 @@ def parse_args(argv):
                    help="apply the faults to the first K connections; 0 means all")
     p.add_argument("--slow", type=float, default=0, metavar="F", help="read F times slower than real time")
     p.add_argument("--rcvbuf", type=int, help=f"socket receive buffer; {SMALL_RCVBUF} with --slow or --stall-after")
+    p.add_argument("--no-wav", action="store_true", help="check the audio but write no WAV files (load tests)")
     p.add_argument("--max-connections", type=int, metavar="N", help="exit after N connections have closed")
     args = p.parse_args(argv)
     if args.insecure and (args.cert or args.key or args.client_ca):
