@@ -23,6 +23,9 @@
 #include "tap_proto.h"
 
 #include <libwebsockets.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <sys/socket.h>
 
 #define TAP_PROTOCOL "audio-tap" /* our lws protocol entry; the offered subprotocol is set per connect */
 #define TICK_US (20 * LWS_US_PER_MS)
@@ -32,12 +35,15 @@
 #define SERV_BUF 32768
 /* Largest single write: a start message with 16 KiB of options and its own fields. */
 #define SCRATCH (LWS_PRE + 32768)
+/* Socket send buffer: 0.4 s of 16 kHz stereo. The kernel doubles it for its own bookkeeping. */
+#define TAP_SNDBUF 32768
 
 _Static_assert(TAP_HDR_LEN + 48000 / 50 * 2 * 2 <= SCRATCH - LWS_PRE, "the largest audio frame fits");
 _Static_assert(TAP_OPTIONS_MAX + 4 * TAP_TEXT_MAX + 1024 <= SCRATCH - LWS_PRE, "the largest start fits");
 
 struct tap_vhost {
 	struct lws_vhost *vh;
+	SSL_CTX *tls;	/* ours: lws never frees a provided context */
 	unsigned users; /* connections bound to it */
 	tap_vhost_t *next;
 };
@@ -213,6 +219,41 @@ static void want_write(tap_t *t)
 /* Vhosts: one per TLS configuration. A reload makes a new one; the old one goes when unused, because
  * lws_vhost_destroy closes the connections bound to it (lib/core-net/vhost.c lws_vhost_destroy). */
 
+/* The client TLS context. Built here rather than by lws: lws's own OpenSSL set-up comes with
+ * LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT, and with it lws_context_destroy calls OPENSSL_cleanup()
+ * (lib/tls/openssl/openssl-tls.c lws_context_deinit_ssl_library), which would end TLS for the whole
+ * FreeSWITCH process at `unload mod_audio_tap`. lws uses a provided context as it is and never frees it
+ * (lib/tls/tls-client.c lws_context_init_client_ssl); it still sets SSL_VERIFY_PEER and the hostname
+ * check on every connection (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create). */
+static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
+{
+	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+	const char *why = NULL;
+
+	if (!ctx) {
+		why = "cannot create a TLS context";
+	} else if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)) {
+		why = "cannot require TLS 1.2";
+	} else if (c->tls_ca_file[0] ? !SSL_CTX_load_verify_locations(ctx, c->tls_ca_file, NULL)
+								 : !SSL_CTX_set_default_verify_paths(ctx)) {
+		/* a configured CA is the only trust anchor; otherwise the system store */
+		why = "cannot load tls-ca-file";
+	} else if (c->tls_client_cert[0] && (SSL_CTX_use_certificate_chain_file(ctx, c->tls_client_cert) != 1 ||
+										 SSL_CTX_use_PrivateKey_file(ctx, c->tls_client_key, SSL_FILETYPE_PEM) != 1 ||
+										 SSL_CTX_check_private_key(ctx) != 1)) {
+		why = "cannot load tls-client-cert and tls-client-key, or they do not match";
+	}
+	if (why) {
+		(void)snprintf(err, errlen, "%s", why);
+		ERR_clear_error();
+		SSL_CTX_free(ctx);
+		return NULL;
+	}
+	SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION);
+	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+	return ctx;
+}
+
 static tap_vhost_t *vhost_new(const tap_conf_t *c, char *err, size_t errlen)
 {
 	struct lws_context_creation_info info;
@@ -223,28 +264,21 @@ static tap_vhost_t *vhost_new(const tap_conf_t *c, char *err, size_t errlen)
 		(void)snprintf(err, errlen, "out of memory");
 		return NULL;
 	}
+	v->tls = tls_new(c, err, errlen);
+	if (!v->tls) {
+		free(v);
+		return NULL;
+	}
 	memset(&info, 0, sizeof(info));
 	(void)snprintf(name, sizeof(name), "audio_tap-%u", ++ws.vhost_seq);
 	info.vhost_name = name; /* copied: lib/core-net/vhost.c lws_create_vhost */
 	info.port = CONTEXT_PORT_NO_LISTEN;
 	info.protocols = protocols;
-	/* without it the vhost gets no client TLS context (lib/tls/tls-client.c lws_context_init_client_ssl) */
-	info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-	/* A configured CA is the only trust anchor; otherwise the system store.
-	 * lib/tls/openssl/openssl-client.c lws_tls_client_create_vhost_context */
-	if (c->tls_ca_file[0]) {
-		info.options |= LWS_SERVER_OPTION_DISABLE_OS_CA_CERTS;
-		info.client_ssl_ca_filepath = c->tls_ca_file;
-	}
-	if (c->tls_client_cert[0]) {
-		info.client_ssl_cert_filepath = c->tls_client_cert;
-		info.client_ssl_private_key_filepath = c->tls_client_key;
-	}
-	/* TLS 1.2 at least; OpenSSL's default ciphers. */
-	info.ssl_client_options_set = SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_COMPRESSION;
+	info.provided_client_ssl_ctx = v->tls;
 	v->vh = lws_create_vhost(ws.ctx, &info);
 	if (!v->vh) {
-		(void)snprintf(err, errlen, "TLS setup failed: check tls-ca-file, tls-client-cert and tls-client-key");
+		(void)snprintf(err, errlen, "cannot create the lws vhost");
+		SSL_CTX_free(v->tls);
 		free(v);
 		return NULL;
 	}
@@ -267,6 +301,7 @@ static void vhost_gc(void)
 		}
 		*pp = v->next;
 		lws_vhost_destroy(v->vh);
+		SSL_CTX_free(v->tls);
 		free(v);
 	}
 }
@@ -782,6 +817,14 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	t = wsi ? lws_get_opaque_user_data(wsi) : NULL;
 	if (!t) { return 0; }
 	switch (reason) {
+	case LWS_CALLBACK_CONNECTING: {
+		/* A small send buffer keeps backlog in the tap's ring, where it is bounded, dropped oldest first
+		 * and counted, instead of seconds of audio hidden in the kernel. Setting it also stops autotuning. */
+		int fd = (int)(intptr_t)in, size = TAP_SNDBUF;
+
+		(void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+		return 0;
+	}
 	case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER:
 		return append_headers(t, wsi, in, len);
 	case LWS_CALLBACK_CLIENT_FILTER_PRE_ESTABLISH:
@@ -849,7 +892,19 @@ static void step(tap_t *t, uint64_t now)
 		if (stop) {
 			kill_conn(t);
 		} else if (now >= t->deadline_ms && !t->filter_error[0]) {
-			(void)snprintf(t->filter_error, sizeof(t->filter_error), "connect timeout");
+			char code[64];
+
+			/* lws built with digest auth stops at a 401 that names a scheme and waits
+			 * (lib/roles/http/client/client-http.c lws_client_interpret_server_handshake). The status is
+			 * still in the header table. */
+			if (t->wsi && lws_hdr_copy(t->wsi, code, sizeof(code), WSI_TOKEN_HTTP) > 0 && !strncmp(code, "401", 3)) {
+				(void)snprintf(t->filter_error, sizeof(t->filter_error), "HS: ws upgrade unauthorized (401)");
+				t->filter_refused = 1;
+			} else {
+				(void)snprintf(t->filter_error, sizeof(t->filter_error), "connect timeout");
+				switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_DEBUG,
+								  "audio_tap %s: connect timeout, status [%s]\n", t->node.name, code);
+			}
 			kill_conn(t);
 		}
 		break;
@@ -1034,7 +1089,8 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 	/* process wide, like every lws setting of this kind */
 	lws_set_log_level(LLL_ERR | LLL_WARN, lws_log);
 	memset(&info, 0, sizeof(info));
-	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS | LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+	/* No LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT: see tls_new. FreeSWITCH has initialised OpenSSL. */
+	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS;
 	info.port = CONTEXT_PORT_NO_LISTEN;
 	info.count_threads = 1;
 	info.pt_serv_buf_size = SERV_BUF;
@@ -1088,7 +1144,9 @@ void tap_ws_stop(void)
 		tap_vhost_t *v = ws.vhosts;
 
 		ws.vhosts = v->next;
-		free(v); /* the context destroyed its vhosts */
+		/* the context destroyed the vhosts; their TLS contexts are ours */
+		SSL_CTX_free(v->tls);
+		free(v);
 	}
 	pthread_cond_destroy(&ws.reload_cond);
 	pthread_mutex_destroy(&ws.reload_mutex);
