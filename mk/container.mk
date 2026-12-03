@@ -1,7 +1,7 @@
 PODMAN ?= podman
 BASE_IMAGE := localhost/freeswitch-base:$(FS_VERSION:v%=%)
 RUNTIME_IMAGE := localhost/mod_audio_tap:$(FS_VERSION:v%=%)
-IMAGE_ARGS := --build-arg FS_VERSION=$(FS_VERSION) --build-arg LWS_COMMIT=$(LWS_COMMIT)
+IMAGE_ARGS := $(foreach v,FS_VERSION LWS_VERSION LWS_COMMIT SOFIA_COMMIT SPANDSP_COMMIT,--build-arg $(v)=$($(v)))
 
 # This file is included before the Makefile's first rule: keep plain `make` building the module.
 .DEFAULT_GOAL := mod_audio_tap.so

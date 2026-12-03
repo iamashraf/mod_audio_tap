@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import socket
 import ssl
 import struct
 import subprocess
@@ -78,6 +79,7 @@ def receiver(tmp_path):
 def client(r, **kw):
     kw.setdefault("subprotocols", [V1])
     kw.setdefault("ping_interval", None)
+    kw.setdefault("compression", None)
     return connect(r.url, **kw)
 
 
@@ -103,7 +105,7 @@ def frame(seq, flags=0, ts=None, version=1, reserved=0, size=FRAME, fill=1):
     return struct.pack(">BBHIQ", version, flags, reserved, seq, ts) + struct.pack("<h", fill) * (size // 2)
 
 
-def stop_msg(reason="api", sent=0, dropped=0):
+def stop_msg(reason="api", sent=1000, dropped=0):
     return json.dumps({"type": "stop", "reason": reason, "frames_sent": sent, "frames_dropped": dropped})
 
 
@@ -158,40 +160,63 @@ def test_bad_start_is_a_violation(receiver, over, expect):
     assert expect in violations(run(receiver(), start_msg(**over)))
 
 
-@pytest.mark.parametrize("messages,expect", [
-    ([frame(0)], "before start"),
-    ([stop_msg()], "before start"),
-    ([event_msg("pause")], "before start"),
-    ([start_msg(), event_msg("boo")], "unknown event"),
-    ([start_msg(), event_msg(["x"])], "unknown event"),
-    ([start_msg(), '{"type":"event","event":"pause"}'], "ts_ms"),
-    ([start_msg(), event_msg("pause", ts_ms=-1)], "ts_ms"),
-    ([start_msg(), event_msg("dtmf")], "digit"),
-    ([start_msg(), event_msg("dtmf", digit="55", duration_ms=1)], "digit"),
-    ([start_msg(), event_msg("pause"), frame(0)], "paused"),
-    ([start_msg(), event_msg("pause"), event_msg("hold"), frame(0)], "paused"),
-    (["not json"], "JSON"),
-    (["[1]"], "object"),
-    ([start_msg(), '{"type":"stop","type":"stop"}'], "duplicate"),
-    ([start_msg(), start_msg()], "second start"),
-    ([start_msg(), '{"type":["x"]}'], "type"),
-    ([start_msg(), '{}'], "type"),
-    ([start_msg(), '{"type":"stop","reason":"api"}'], "stop"),
-    ([start_msg(), frame(0, size=640)], "length"),
-    ([start_msg(), b"\x01\x00"], "length"),
-    ([start_msg(), frame(0, version=2)], "header version"),
-    ([start_msg(), frame(0, reserved=1)], "reserved"),
-    ([start_msg(), frame(0, flags=2)], "flag bits"),
-    ([start_msg(), frame(3)], "gap flag"),
-    ([start_msg(), frame(0), frame(2)], "gap flag"),
-    ([start_msg(), frame(1, flags=1), frame(1)], "seq"),
-    ([start_msg(), frame(0, ts=40), frame(1, ts=20)], "ts_ms"),
-    ([start_msg(), stop_msg(), frame(0)], "after stop"),
+BAD_DTMF = ["event: missing digit", "event: missing duration_ms", "event: bad digit", "event: bad duration_ms"]
+
+
+@pytest.mark.parametrize("messages,expected", [
+    ([frame(0)], ["audio before start"]),
+    ([stop_msg()], ["stop before start"]),
+    ([event_msg("pause")], ["event before start"]),
+    (['{"type":"later"}'], ["'later' before start"]),
+    (["not json"], ["invalid JSON: Expecting value: line 1 column 1 (char 0)"]),
+    (["[1]"], ["text message is not a JSON object"]),
+    ([start_msg(), '{"type":"stop","type":"stop"}', stop_msg()], ["invalid JSON: duplicate key"]),
+    ([start_msg(), start_msg(), stop_msg()], ["second start"]),
+    ([start_msg(), '{"type":["x"]}', stop_msg()], ["message without a string type"]),
+    ([start_msg(), "{}", stop_msg()], ["message without a string type"]),
+    ([start_msg(), event_msg("boo"), stop_msg()], ["event: unknown event"]),
+    ([start_msg(), event_msg(["x"]), stop_msg()], ["event: unknown event"]),
+    ([start_msg(), '{"type":"event","event":"pause"}', stop_msg()], ["event: missing ts_ms"]),
+    ([start_msg(), event_msg("pause", ts_ms=-1), stop_msg()], ["event: bad ts_ms"]),
+    ([start_msg(), event_msg("dtmf"), stop_msg()], BAD_DTMF),
+    ([start_msg(), event_msg("dtmf", digit="55", duration_ms=1), stop_msg()], ["event: bad digit"]),
+    ([start_msg(), '{"type":"stop","reason":"api","frames_sent":1}'], ["stop: missing frames_dropped"]),
+    ([start_msg(), frame(0, size=640), stop_msg()], ["audio: bad length 656"]),
+    ([start_msg(), b"\x01\x00", stop_msg()], ["audio: bad length 2"]),
+    ([start_msg(), frame(0, version=2), stop_msg()], ["audio: header version is not 1"]),
+    ([start_msg(), frame(0, reserved=1), stop_msg()], ["audio: reserved is not 0"]),
+    ([start_msg(), frame(0, flags=2), stop_msg()], ["audio: unknown flag bits"]),
+    ([start_msg(), frame(3), stop_msg()], ["audio: first seq is 3 without gap flag"]),
+    ([start_msg(), frame(0), frame(2), stop_msg()], ["audio: hole before seq 2 without gap flag"]),
+    ([start_msg(), frame(1, flags=1), frame(1), stop_msg()], ["audio: seq 1 does not follow 1"]),
+    ([start_msg(), frame(0, ts=40), frame(1, ts=59), stop_msg()], ["audio: ts_ms advanced too little at seq 1"]),
+    ([start_msg(), frame(0), frame(3, flags=1, ts=59), stop_msg()], ["audio: ts_ms advanced too little at seq 3"]),
+    ([start_msg(), stop_msg(), frame(0)], ["message after stop"]),
+    ([start_msg(), frame(0), frame(1), stop_msg(sent=1)], ["stop: frames_sent 1 is below the 2 received"]),
+    # pause, resume and hold alternate
+    ([start_msg(), event_msg("pause"), event_msg("pause"), stop_msg()], ["event: pause while paused"]),
+    ([start_msg(), event_msg("resume"), stop_msg()], ["event: resume while not paused"]),
+    ([start_msg(), event_msg("hold"), event_msg("hold"), stop_msg()], ["event: hold while held"]),
+    ([start_msg(), event_msg("unhold"), stop_msg()], ["event: unhold while not held"]),
+    # audio captured during a pause, whether sent during it or after resume
+    ([start_msg(), event_msg("pause", 20), frame(0, ts=40), stop_msg()], ["audio captured while paused (ts_ms 40)"]),
+    ([start_msg(), event_msg("pause", 20), event_msg("hold", 30), frame(0, ts=40), stop_msg()],
+     ["audio captured while paused (ts_ms 40)"]),
+    ([start_msg(), frame(0), event_msg("pause", 20), event_msg("resume", 900), frame(1, ts=500),
+      frame(2, flags=1, ts=900), stop_msg()], ["audio captured while paused (ts_ms 500)"]),
+    ([start_msg(), frame(0), event_msg("pause", 20), event_msg("resume", 900), frame(1, ts=900), stop_msg()],
+     ["audio: first frame after resume without gap flag"]),
 ])
-def test_protocol_violations(receiver, messages, expect):
+def test_protocol_violations(receiver, messages, expected):
     r = receiver()
-    assert expect in violations(run(r, *messages))
+    assert run(r, *messages)["violations"] == expected
     assert r.code == 1
+
+
+def test_frames_in_flight_when_pause_was_sent_are_accepted(receiver):
+    conn = run(receiver(), start_msg(), event_msg("pause", 40), frame(0), frame(1), frame(2),
+               event_msg("resume", 900), frame(3, flags=1, ts=900), stop_msg())
+    assert conn["violations"] == []
 
 
 def test_gaps_are_counted(receiver):
@@ -236,14 +261,6 @@ def test_named_taps_are_tracked_separately(receiver):
     assert run(r, start_msg(tap="b"), stop_msg())["violations"] == []
 
 
-def test_pause_survives_reconnect(receiver):
-    r = receiver()
-    with client(r) as ws:
-        ws.send(start_msg())
-        ws.send(event_msg("pause"))
-    assert "paused" in violations(run(r, start_msg(resumed=True), frame(0, flags=1)))
-
-
 def reconnect(r, second_start, *frames):
     with client(r) as ws:
         ws.send(start_msg())
@@ -276,10 +293,6 @@ def test_restart_after_stop_needs_no_resume(receiver):
     assert run(r, start_msg(), stop_msg())["violations"] == []
 
 
-def test_normal_close_without_stop_is_a_violation(receiver):
-    assert "without stop" in violations(run(receiver(), start_msg()))
-
-
 def test_a_message_the_receiver_refuses_is_a_violation(receiver):
     r = receiver()
     with client(r) as ws:
@@ -298,6 +311,111 @@ def test_stop_without_close_1000_is_a_violation(receiver):
         ws.send(stop_msg())
         ws.close(4000)
     assert "1000" in violations(r.stop()["connections"][0])
+
+
+def first_connection(r, *messages, start=None):
+    """A connection that carried messages and then died without a close frame."""
+    with client(r) as ws:
+        for m in (start or start_msg(), *messages):
+            ws.send(m)
+        assert ws.ping().wait(10)
+        ws.socket.shutdown(socket.SHUT_RDWR)
+
+
+ANNOUNCE = "reconnect while paused: pause or resume event not sent right after start"
+RESUMED = start_msg(resumed=True, last_seq=0)
+
+
+@pytest.mark.parametrize("messages,expected", [
+    ([RESUMED, event_msg("pause", 20), event_msg("resume", 900), frame(1, flags=1, ts=900), stop_msg()], []),
+    ([RESUMED, event_msg("resume", 900), frame(1, flags=1, ts=900), stop_msg()], []),
+    ([RESUMED, stop_msg()], [ANNOUNCE]),
+    ([RESUMED, event_msg("hold", 30), event_msg("pause", 40), stop_msg()], [ANNOUNCE, "event: pause while paused"]),
+    ([RESUMED, event_msg("pause", 20), frame(1, flags=1, ts=500), stop_msg()],
+     ["audio captured while paused (ts_ms 500)"]),
+    # A later ts_ms is a newer pause: audio buffered between the two was legitimately captured.
+    ([RESUMED, event_msg("pause", 800), frame(1, flags=1, ts=500), stop_msg()], []),
+])
+def test_pause_survives_reconnect(receiver, messages, expected):
+    r = receiver()
+    first_connection(r, frame(0), event_msg("pause", 20))
+    assert run(r, *messages)["violations"] == expected
+
+
+def test_a_silent_reconnect_while_paused_is_a_violation(receiver):
+    r = receiver()
+    first_connection(r, event_msg("pause", 20))
+    with client(r) as ws:
+        ws.send(start_msg(resumed=True))
+        assert ws.ping().wait(10)
+        conn = r.stop()["connections"][1]
+    assert conn["violations"] == [ANNOUNCE]
+
+
+@pytest.mark.parametrize("second,expected", [
+    ([RESUMED, frame(1, flags=1, ts=10), stop_msg()], ["audio: ts_ms advanced too little at seq 1"]),
+    ([start_msg(resumed=True, last_seq=0, started_at="2026-12-02T10:00:09Z"), stop_msg()],
+     ["start: started_at changed across connections"]),
+])
+def test_the_tap_clock_survives_reconnect(receiver, second, expected):
+    r = receiver()
+    first_connection(r, frame(0))
+    assert run(r, *second)["violations"] == expected
+
+
+def test_a_connection_without_frames_keeps_the_tap_state(receiver):
+    r = receiver()
+    first_connection(r, frame(0), frame(1))
+    first_connection(r, start=start_msg(resumed=True, last_seq=1))
+    assert run(r, start_msg(resumed=True), stop_msg())["violations"] == [
+        "start: last_seq None is behind received seq 1"]
+
+
+def test_two_open_connections_for_one_call_and_tap(receiver):
+    r = receiver()
+    with client(r) as ws:
+        ws.send(start_msg())
+        assert ws.ping().wait(10)
+        with client(r) as second:
+            second.send(start_msg(resumed=True))
+            second.send(stop_msg())
+        ws.send(stop_msg())
+    assert r.stop()["connections"][1]["violations"] == ["second connection for this call and tap while one is open"]
+
+
+def test_death_without_a_close_frame_is_not_a_violation(receiver):
+    r = receiver()
+    first_connection(r, frame(0))
+    assert r.stop()["violations_total"] == 0
+
+
+@pytest.mark.parametrize("code", [1000, 1001, 4000])
+def test_close_with_any_code_without_stop_is_a_violation(receiver, code):
+    r = receiver()
+    with client(r) as ws:
+        ws.send(start_msg())
+        ws.close(code)
+    assert r.stop()["connections"][0]["violations"] == [f"closed with {code} without stop"]
+
+
+def test_offering_compression_is_a_violation(receiver):
+    conn = run(receiver(), start_msg(), stop_msg(), compression="deflate")
+    assert conn["violations"] == ["client offered permessage-deflate"]
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ([], ["the receiver sent stop and got no stop back"]),
+    ([stop_msg("api")], ["answered the receiver's stop with reason 'api', not 'server'"]),
+])
+def test_the_receivers_stop_must_be_obeyed(receiver, reply, expected):
+    r = receiver("--stop-after", "0")
+    with client(r) as ws:
+        ws.send(start_msg())
+        assert json.loads(ws.recv(timeout=10)) == {"type": "stop", "reason": "receiver-test"}
+        for m in reply:
+            ws.send(m)
+    assert r.stop()["connections"][0]["violations"] == expected
+    assert r.code == 1
 
 
 # --- handshake -------------------------------------------------------------------------------
@@ -409,13 +527,17 @@ def test_pki_keys_are_private_and_nothing_else_is_left(pki):
     assert {p.suffix for p in pki.iterdir()} == {".crt", ".key"}
 
 
-@pytest.mark.parametrize("args", [
-    [], ["--cert", "x.crt"], ["--insecure", "--client-ca", "x.crt"], ["--insecure", "--token-file", "/dev/null"],
+@pytest.mark.parametrize("args,reason", [
+    ([], "--cert and --key are required"),
+    (["--cert", "x.crt"], "--cert and --key are required"),
+    (["--insecure", "--client-ca", "x.crt"], "--insecure excludes"),
+    (["--insecure", "--token-file", "/dev/null"], "--token-file: the file is empty"),
+    (["--insecure", "--token-file", "/nonexistent"], "--token-file: "),
 ])
-def test_insecure_or_incomplete_options_do_not_start(tmp_path, args):
+def test_bad_options_do_not_start(tmp_path, args, reason):
     done = subprocess.run([sys.executable, str(HERE / "receiver.py"), "--port", "0", "--out", str(tmp_path), *args],
-                          capture_output=True, text=True, timeout=10)
-    assert done.returncode == 2 and "LISTENING" not in done.stderr
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2 and reason in done.stderr and "LISTENING" not in done.stderr
 
 
 def test_request_headers_are_reported_without_authorization(receiver):

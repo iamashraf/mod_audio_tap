@@ -5,12 +5,12 @@ ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fc
 
 FROM ${DEBIAN} AS freeswitch
 ARG FS_VERSION
+ARG LWS_VERSION
 ARG LWS_COMMIT
+ARG SOFIA_COMMIT
+ARG SPANDSP_COMMIT
 # Full commit ids: git verifies the content it fetches against them.
 ARG FS_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
-# sofia-sip v1.13.19 and spandsp v3.1.1: the minimums in FreeSWITCH's configure.ac.
-ARG SOFIA_COMMIT=6dce59d35535e6dd3945c7b0f76dbf1ba884202d
-ARG SPANDSP_COMMIT=8f1e1646bdec99eac5fd2cd92c35563f736b9b89
 
 RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -24,13 +24,15 @@ RUN printf '%s\n' '#!/bin/sh' 'set -eu' 'git init -q "$1"' 'git -C "$1" fetch -q
  && chmod 755 /usr/local/bin/fetch
 
 RUN --mount=type=tmpfs,target=/usr/src \
-    fetch /usr/src/spandsp https://github.com/freeswitch/spandsp "$SPANDSP_COMMIT" \
+    : "${SPANDSP_COMMIT:?build with make}" \
+ && fetch /usr/src/spandsp https://github.com/freeswitch/spandsp "$SPANDSP_COMMIT" \
  && cd /usr/src/spandsp \
  && { { ./bootstrap.sh && ./configure --disable-static && make -j"$(nproc)" && make install; } >/usr/src/build.log 2>&1 \
       || { tail -50 /usr/src/build.log; false; }; }
 
 RUN --mount=type=tmpfs,target=/usr/src \
-    fetch /usr/src/sofia-sip https://github.com/freeswitch/sofia-sip "$SOFIA_COMMIT" \
+    : "${SOFIA_COMMIT:?build with make}" \
+ && fetch /usr/src/sofia-sip https://github.com/freeswitch/sofia-sip "$SOFIA_COMMIT" \
  && cd /usr/src/sofia-sip \
  && { { ./bootstrap.sh && ./configure --disable-static && make -j"$(nproc)" && make install; } >/usr/src/build.log 2>&1 \
       || { tail -50 /usr/src/build.log; false; }; }
@@ -50,13 +52,18 @@ RUN --mount=type=tmpfs,target=/usr/src \
         && make -j"$(nproc)" && mkdir -p /usr/local/freeswitch/conf && make install; } >/usr/src/build.log 2>&1 \
       || { tail -80 /usr/src/build.log; false; }; }
 
-# One service thread, so LWS_MAX_SMP stays at its default of 1.
+# One service thread, so LWS_MAX_SMP stays at its default of 1. The module is only a client:
+# no server and no HTTP/2. Same hardening as the module itself.
 RUN --mount=type=tmpfs,target=/usr/src \
-    : "${LWS_COMMIT:?build with make}" \
+    : "${LWS_VERSION:?build with make}" "${LWS_COMMIT:?build with make}" \
+ && git ls-remote https://github.com/warmcat/libwebsockets "refs/tags/$LWS_VERSION" "refs/tags/$LWS_VERSION^{}" \
+      | grep -q "^$LWS_COMMIT" \
  && fetch /usr/src/lws https://github.com/warmcat/libwebsockets "$LWS_COMMIT" \
  && { { cmake -S /usr/src/lws -B /usr/src/lws/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
           -DLWS_WITH_SSL=ON -DLWS_IPV6=ON -DLWS_WITHOUT_EXTENSIONS=ON -DLWS_WITH_STATIC=OFF \
-          -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITH_MINIMAL_EXAMPLES=OFF \
+          -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITH_MINIMAL_EXAMPLES=OFF -DLWS_WITHOUT_SERVER=ON -DLWS_WITH_HTTP2=OFF \
+          -DCMAKE_C_FLAGS="-fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Werror=format-security" \
+          -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
         && cmake --build /usr/src/lws/build -j"$(nproc)" && cmake --install /usr/src/lws/build; } >/usr/src/build.log 2>&1 \
       || { tail -50 /usr/src/build.log; false; }; }
 
@@ -147,6 +154,7 @@ COPY --from=builder /out/ /
 COPY conf/autoload_configs/audio_tap.conf.xml /usr/local/freeswitch/conf/autoload_configs/
 RUN ldconfig \
  && sed -i 's|<load module="mod_tone_stream"/>|&<load module="mod_audio_tap"/>|' /usr/local/freeswitch/conf/freeswitch.xml \
+ && grep -q '<load module="mod_audio_tap"/>' /usr/local/freeswitch/conf/freeswitch.xml \
  && cd /usr/local/freeswitch \
  && mkdir -p cache db log recordings run storage \
  && chown freeswitch:freeswitch cache db log recordings run storage

@@ -28,6 +28,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 from websockets.frames import Opcode
+from websockets.protocol import State
 
 V1 = "audio-tap.v1"
 HDR = struct.Struct(">BBHIQ")  # version, flags, reserved, seq, ts_ms
@@ -40,6 +41,10 @@ MAX_MESSAGE = 64 * 1024  # the largest audio frame is 3856 bytes; start carries 
 MAX_LISTED = 100         # violations, events and ignored messages kept per connection; all are counted
 SECRET_HEADERS = ("authorization", "cookie", "proxy-authorization")
 SMALL_RCVBUF = 8192      # so a stalled or slow receiver pushes back on the client within seconds
+FRAME_MS = 20            # one seq step is at least this much of ts_ms
+# After these the client is entitled to give up on the connection in any way it likes.
+DEAD_PEER_FAULTS = ("no-pong", "stall", "drop")
+ANNOUNCE = "reconnect while paused: pause or resume event not sent right after start"
 
 
 def is_uint(value, bits=64):
@@ -67,12 +72,37 @@ def is_utc(value):
     return True
 
 
+class Tap:
+    """What outlives a connection: one tap of one call, until it sends stop."""
+
+    def __init__(self, started_at):
+        self.started_at = started_at
+        self.connection = None
+        self.stopped = False
+        self.last_seq = self.last_ts = None
+        self.pause_ts = None   # ts_ms of the open pause, None when not paused
+        self.pauses = []       # closed (pause ts_ms, resume ts_ms) windows, the latest MAX_LISTED
+        self.resume_ts = None  # set until the first frame captured after a resume arrives
+        self.held = False      # None after a reconnect: hold changes may have been lost
+
+    def captured_while_paused(self, ts_ms):
+        # A frame at or before the pause time was captured first and may still be in flight.
+        if self.pause_ts is not None and ts_ms > self.pause_ts:
+            return True
+        return any(begin < ts_ms < end for begin, end in self.pauses)
+
+
 class Connection:
     """State and verdict for one WebSocket connection."""
 
     def __init__(self, receiver, number, ws):
         self.receiver = receiver
+        self.ws = ws
         self.number = number
+        self.tap = None
+        self.first_after_resume = False  # the next message is the first one after a resumed start
+        self.must_announce = False
+        self.sent_stop = False
         cert = ws.transport.get_extra_info("peercert")
         names = dict(pair for rdn in (cert or {}).get("subject", ()) for pair in rdn)
         self.client_cn = names.get("commonName")
@@ -83,7 +113,6 @@ class Connection:
         self.events = []
         self.event_count = 0
         self.faults = []
-        self.paused = False
         self.rate = self.channels = self.frame_bytes = 0
         self.violations = []
         self.violation_count = 0
@@ -92,9 +121,11 @@ class Connection:
         self.ignored = []
         self.ignored_count = 0
         self.frames = self.audio_bytes = self.holes = self.missing_frames = self.gap_flags = 0
-        self.first_seq = self.last_seq = self.last_ts = None
+        self.first_seq = self.last_seq = None
         self.wav = self.wav_path = None
         self.close_code = None
+        if any("permessage-deflate" in v for v in ws.request.headers.get_all("Sec-WebSocket-Extensions")):
+            self.violate("client offered permessage-deflate")
 
     def violate(self, text):
         self.violation_count += 1
@@ -109,6 +140,7 @@ class Connection:
         elif isinstance(message, str):
             self.on_text(message)
         else:
+            self.announced(None)
             self.on_audio(message)
 
     def parse_object(self, text):
@@ -134,17 +166,24 @@ class Connection:
                 self.violate("second start")
             else:
                 self.on_start(msg)
+        elif self.start is None:
+            self.violate(f"{kind if kind in ('event', 'stop') else repr(kind[:32])} before start")
         elif kind not in ("event", "stop"):
             # Forward compatibility: receivers ignore unknown types.
             self.ignored_count += 1
             if len(self.ignored) < MAX_LISTED:
                 self.ignored.append(msg)
-        elif self.start is None:
-            self.violate(f"{kind} before start")
         elif kind == "event":
             self.on_event(msg)
         else:
+            self.announced(None)
             self.on_stop(msg)
+
+    def announced(self, event):
+        """The first message that matters after a reconnect while paused must be pause or resume."""
+        if self.must_announce and event not in ("pause", "resume"):
+            self.violate(ANNOUNCE)
+        self.must_announce = False
 
     def check_fields(self, what, obj, names):
         """Missing fields are violations. Unknown ones are allowed (additive changes) but reported."""
@@ -191,23 +230,36 @@ class Connection:
 
     def on_resume(self, msg):
         resumed, last_seq = msg.get("resumed"), msg.get("last_seq")
+        key = (str(msg.get("call_uuid")), str(msg.get("tap")))
+        tap = self.receiver.taps.get(key)
+        if tap is None or tap.stopped:
+            tap = self.receiver.taps[key] = Tap(msg.get("started_at"))
+        else:
+            self.join(tap, msg)
+        self.tap, tap.connection = tap, self
         if type(resumed) is not bool:
             self.violate("start: resumed is not a boolean")
-            return
-        if last_seq is not None and not is_uint(last_seq, 32):
+        elif last_seq is not None and not is_uint(last_seq, 32):
             self.violate("start: bad last_seq")
-            return
-        if not resumed and last_seq is not None:
+        elif not resumed and last_seq is not None:
             self.violate("start: last_seq without resumed")
-        previous = self.receiver.previous(self)
-        if previous is None or previous.stop is not None:
-            return
-        self.paused = previous.paused  # pause outlives the connection
-        if not resumed:
+
+    def join(self, tap, msg):
+        """A further connection of a tap that has not sent stop."""
+        other = tap.connection
+        if other.ws.state is State.OPEN and not set(other.faults) & set(DEAD_PEER_FAULTS):
+            self.violate("second connection for this call and tap while one is open")
+        if msg.get("started_at") != tap.started_at:
+            self.violate("start: started_at changed across connections")
+        resumed, last_seq = msg.get("resumed"), msg.get("last_seq")
+        if resumed is False:
             self.violate("start: reconnect without resumed")
         # The client may have written more than arrived here, never less.
-        elif previous.last_seq is not None and (last_seq is None or last_seq < previous.last_seq):
-            self.violate(f"start: last_seq {last_seq} is behind received seq {previous.last_seq}")
+        elif tap.last_seq is not None and (not is_uint(last_seq, 32) or last_seq < tap.last_seq):
+            self.violate(f"start: last_seq {last_seq} is behind received seq {tap.last_seq}")
+        self.first_after_resume = True
+        self.must_announce = tap.pause_ts is not None
+        tap.held = None
 
     def on_event(self, msg):
         event = msg.get("event")
@@ -216,7 +268,7 @@ class Connection:
             return
         extra = ("digit", "duration_ms") if event == "dtmf" else ()
         self.check_fields("event", msg, ("type", "event", "ts_ms", *extra))
-        if not is_uint(msg.get("ts_ms")):
+        if "ts_ms" in msg and not is_uint(msg["ts_ms"]):
             self.violate("event: bad ts_ms")
         if event == "dtmf":
             digit = msg.get("digit")
@@ -224,27 +276,57 @@ class Connection:
                 self.violate("event: bad digit")
             if not is_uint(msg.get("duration_ms"), 32):
                 self.violate("event: bad duration_ms")
-        if event in ("pause", "resume"):
-            self.paused = event == "pause"
+        repeated, first = self.must_announce, self.first_after_resume
+        self.announced(event)
+        self.first_after_resume = False
+        if is_uint(msg.get("ts_ms")):
+            self.change_state(event, msg["ts_ms"], repeated, first)
         self.event_count += 1
         if len(self.events) < MAX_LISTED:
             self.events.append(msg)
 
+    def change_state(self, event, ts_ms, repeated, first):
+        """Pause and resume alternate, and so do hold and unhold."""
+        tap = self.tap
+        if event == "pause":
+            # After a reconnect a later ts_ms is a newer pause: the resume between them was lost.
+            # shortcut: with several pauses inside one outage only the latest window is judged.
+            if tap.pause_ts is None or (repeated and ts_ms > tap.pause_ts):
+                tap.pause_ts = ts_ms
+            elif not repeated:
+                self.violate("event: pause while paused")
+        elif event == "resume":
+            if tap.pause_ts is not None:
+                tap.pauses = [*tap.pauses[1 - MAX_LISTED:], (tap.pause_ts, ts_ms)]
+                tap.pause_ts, tap.resume_ts = None, ts_ms
+            elif first:  # the pause itself was lost with the old connection
+                tap.resume_ts = ts_ms
+            else:
+                self.violate("event: resume while not paused")
+        elif event in ("hold", "unhold"):
+            held = event == "hold"
+            if tap.held is held:
+                self.violate("event: hold while held" if held else "event: unhold while not held")
+            tap.held = held
+
     def on_stop(self, msg):
         self.check_fields("stop", msg, ("type", "reason", "frames_sent", "frames_dropped"))
-        if not isinstance(msg.get("reason"), str) or not msg["reason"]:
+        if "reason" in msg and (not isinstance(msg["reason"], str) or not msg["reason"]):
             self.violate("stop: bad reason")
         for name in ("frames_sent", "frames_dropped"):
-            if not is_uint(msg.get(name)):
+            if name in msg and not is_uint(msg[name]):
                 self.violate(f"stop: bad {name}")
+        if is_uint(msg.get("frames_sent")) and msg["frames_sent"] < self.frames:
+            self.violate(f"stop: frames_sent {msg['frames_sent']} is below the {self.frames} received")
+        if self.sent_stop and msg.get("reason") != "server":
+            self.violate(f"answered the receiver's stop with reason {str(msg.get('reason'))[:32]!r}, not 'server'")
         self.stop = msg
+        self.tap.stopped = True
 
     def on_audio(self, data):
         if self.start is None:
             self.violate("audio before start")
             return
-        if self.paused:
-            self.violate("audio while paused")
         # frame_bytes is 0 only after a bad format, which is already a violation.
         if len(data) < HDR.size or (self.frame_bytes and len(data) != HDR.size + self.frame_bytes):
             self.violate(f"audio: bad length {len(data)}")
@@ -257,10 +339,10 @@ class Connection:
         if flags & ~FLAG_GAP:
             self.violate("audio: unknown flag bits")
         gap = bool(flags & FLAG_GAP)
+        self.first_after_resume = False
         self.check_sequence(seq, gap)
-        if self.last_ts is not None and ts_ms < self.last_ts:
-            self.violate(f"audio: ts_ms went back at seq {seq}")
-        self.last_ts, self.last_seq = ts_ms, seq
+        self.check_time(seq, ts_ms, gap)
+        self.last_seq = seq
         if self.first_seq is None:
             self.first_seq = seq
         self.frames += 1
@@ -285,6 +367,19 @@ class Connection:
         elif seq and not gap:
             self.violate(f"audio: first seq is {seq} without gap flag")
 
+    def check_time(self, seq, ts_ms, gap):
+        """ts_ms runs on one clock for the whole tap, across pauses and connections."""
+        tap = self.tap
+        if tap.last_seq is not None and seq > tap.last_seq and ts_ms - tap.last_ts < FRAME_MS * (seq - tap.last_seq):
+            self.violate(f"audio: ts_ms advanced too little at seq {seq}")
+        if tap.captured_while_paused(ts_ms):
+            self.violate(f"audio captured while paused (ts_ms {ts_ms})")
+        elif tap.resume_ts is not None and ts_ms >= tap.resume_ts:
+            if not gap:
+                self.violate("audio: first frame after resume without gap flag")
+            tap.resume_ts = None
+        tap.last_seq, tap.last_ts = seq, ts_ms
+
     # --- WAV and summary -------------------------------------------------------------------
 
     def open_wav(self, rate, channels):
@@ -301,15 +396,27 @@ class Connection:
         if self.wav:
             self.wav.writeframes(pcm)
 
-    def closed(self, close_code, refused_code):
-        """refused_code: the receiver closed first because the client broke the WebSocket protocol."""
-        self.close_code = close_code
-        if refused_code in (1002, 1007, 1009):
-            self.violate(f"receiver refused a message and closed with {refused_code}")
-        elif self.stop is not None and close_code != 1000:
-            self.violate(f"closed with {close_code} after stop, expected 1000")
-        elif self.start is not None and self.stop is None and close_code == 1000 and refused_code is None:
-            self.violate("closed with 1000 without stop")
+    def closed(self):
+        ws = self.ws
+        self.close_code = ws.close_code
+        received, sent = ws.protocol.close_rcvd, ws.protocol.close_sent
+        by_client = received is not None and ws.protocol.close_rcvd_then_sent is not False
+        refused = sent is not None and not by_client and sent.code in (1002, 1007, 1009)
+        gave_up = bool(set(self.faults) & set(DEAD_PEER_FAULTS))
+        if refused:
+            self.violate(f"receiver refused a message and closed with {sent.code}")
+        elif self.start is None:
+            pass
+        elif self.stop is not None:
+            if self.close_code != 1000:
+                self.violate(f"closed with {self.close_code} after stop, expected 1000")
+        elif self.sent_stop:
+            self.violate("the receiver sent stop and got no stop back")
+        elif by_client and not gave_up:
+            self.violate(f"closed with {received.code} without stop")
+        # Closed without a close frame (1006) may have cut the announcement off.
+        if self.must_announce and self.close_code != 1006:
+            self.announced(None)
         self.finish()
 
     def finish(self):
@@ -360,6 +467,7 @@ class Receiver:
         self.out = Path(args.out)
         self.out.mkdir(parents=True, exist_ok=True)
         self.connections = []
+        self.taps = {}  # (call_uuid, tap name) -> Tap
         self.closed_count = 0
         self.stopping = asyncio.Event()
         self.rejected_401 = 0
@@ -377,14 +485,6 @@ class Receiver:
         response = ws.respond(http.HTTPStatus.UNAUTHORIZED, "unauthorized\n")
         response.headers["WWW-Authenticate"] = "Bearer"
         return response
-
-    def previous(self, connection):
-        """The latest earlier connection of the same tap on the same call."""
-        key = (connection.start.get("call_uuid"), connection.start.get("tap"))
-        for other in reversed(self.connections[:connection.number - 1]):
-            if other.start and (other.start.get("call_uuid"), other.start.get("tap")) == key:
-                return other
-        return None
 
     def faults_due(self, connection):
         """The faults that start now. Each fires once per connection."""
@@ -416,6 +516,7 @@ class Receiver:
                 if "no-pong" in due:
                     stop_pongs(ws)
                 if "stop" in due:
+                    connection.sent_stop = True
                     await ws.send(json.dumps({"type": "stop", "reason": "receiver-test"}))
                 if "drop" in due:
                     ws.transport.abort()  # no close frame, like a crash or a cut network
@@ -429,8 +530,7 @@ class Receiver:
             pass
         finally:
             await ws.wait_closed()
-            sent, received_first = ws.protocol.close_sent, ws.protocol.close_rcvd_then_sent
-            connection.closed(ws.close_code, sent.code if sent and not received_first else None)
+            connection.closed()
             self.closed_count += 1
             if self.closed_count == self.args.max_connections:
                 self.stopping.set()
