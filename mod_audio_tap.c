@@ -1,0 +1,1016 @@
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * mod_audio_tap.c -- module load and unload, API, dialplan application, media bug, config
+ *
+ */
+
+/* Attaches a listen-only media bug to a channel and streams its audio to a WebSocket receiver.
+ * Threads, locks and lifetime: tap_ws.h and tap_reg.h. The media bug callback only copies. */
+#include "tap_proto.h"
+#include "tap_ws.h"
+
+#include <ctype.h>
+#include <sys/stat.h>
+
+#ifndef TAP_VERSION
+#define TAP_VERSION "0.0.0"
+#endif
+
+#define CONF_FILE "audio_tap.conf"
+#define BUG_NAME "audio_tap"
+#define USAGE                                                                                                          \
+	"<uuid> start <ws-url|default> [options-json] | <uuid> stop [name] [reason] | <uuid> pause [name] | "              \
+	"<uuid> resume [name] | <uuid> status [name] | stats | version | reload"
+#define APP_USAGE "<ws-url|default> [options-json]"
+#define CMD_MAX (TAP_OPTIONS_MAX + TAP_URL_MAX + 512) /* the longest valid start, with room for the words */
+#define TAPS_PER_CALL 16							  /* most taps an event on one call reaches */
+#define SHUTDOWN_BUG_MS 10000  /* every bug must have closed by then, or the module stays loaded */
+#define SHUTDOWN_DRAIN_MS 3000 /* stop messages and closes, then the rest is cut */
+/* Reads in a row that found one direction empty before the other goes on alone: 60 ms of jitter between
+ * the read and write sides is absorbed without padding. */
+#define TAP_STARVED_PINGS 3
+
+SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load);
+SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown);
+SWITCH_MODULE_DEFINITION(mod_audio_tap, mod_audio_tap_load, mod_audio_tap_shutdown, NULL);
+
+tap_globals_t tap_globals;
+
+static const char *const subclasses[] = {
+	"audio_tap::connect", "audio_tap::connect_failed", "audio_tap::disconnect", "audio_tap::reconnect",
+	"audio_tap::overrun", "audio_tap::server_message", "audio_tap::stopped"};
+
+/* Event handlers, bound at load. Load and shutdown only. */
+static switch_event_node_t *dtmf_node, *hold_node, *unhold_node;
+static switch_mutex_t *reload_mutex; /* one reload at a time */
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Events */
+
+void tap_fire(tap_t *t, const char *what, const char *json)
+{
+	switch_event_t *event = NULL;
+	char name[64];
+
+	(void)snprintf(name, sizeof(name), "audio_tap::%s", what);
+	if (switch_event_create_subclass(&event, SWITCH_EVENT_CUSTOM, name) != SWITCH_STATUS_SUCCESS) { return; }
+	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Unique-ID", t->node.uuid);
+	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Tap-Name", t->node.name);
+	switch_event_add_body(event, "%s", json);
+	switch_event_fire(&event);
+}
+
+/* Caller holds t->mutex. Pause and resume are never evicted for others: they carry the privacy state. */
+static void queue_event(tap_t *t, tap_ev_t ev)
+{
+	size_t i;
+
+	if (t->opt.subprotocol != TAP_SUB_V1) { return; }
+	if (t->ev_count == TAP_EVENTS_MAX) {
+		for (i = 0; i < t->ev_count; i++) {
+			tap_ev_kind_t k = t->events[(t->ev_head + i) % TAP_EVENTS_MAX].kind;
+
+			if (k != TAP_EV_PAUSE && k != TAP_EV_RESUME) { break; }
+		}
+		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
+			TAP_COUNT(t, events_dropped, 1);
+			return;
+		}
+		/* drop the oldest other event, or, if all are pause and resume, the oldest of those */
+		if (i == t->ev_count) { i = 0; }
+		for (; i + 1 < t->ev_count; i++) {
+			t->events[(t->ev_head + i) % TAP_EVENTS_MAX] = t->events[(t->ev_head + i + 1) % TAP_EVENTS_MAX];
+		}
+		t->ev_count--;
+		TAP_COUNT(t, events_dropped, 1);
+	}
+	t->events[(t->ev_head + t->ev_count) % TAP_EVENTS_MAX] = ev;
+	t->ev_count++;
+}
+
+/* DTMF and hold on a tapped channel. Runs on an event thread. */
+static void on_channel_event(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	tap_node_t *found[TAPS_PER_CALL];
+	size_t n, i;
+
+	if (zstr(uuid)) { return; }
+	n = tap_reg_get_call(&tap_globals.reg, uuid, found, TAPS_PER_CALL);
+	for (i = 0; i < n; i++) {
+		tap_t *t = (tap_t *)found[i];
+		int wake = 0;
+
+		pthread_mutex_lock(&t->mutex);
+		if (event->event_id == SWITCH_EVENT_DTMF) {
+			const char *digit = switch_event_get_header(event, "DTMF-Digit");
+			const char *dur = switch_event_get_header(event, "DTMF-Duration");
+			tap_ev_t ev = {TAP_EV_DTMF, tap_capture_ms(&t->cap), 0, 0};
+
+			if (t->paused) {
+				/* digits keyed during a pause are the card number the pause protects */
+				TAP_COUNT(t, dtmf_suppressed, 1);
+			} else if (digit && tap_dtmf_digit_ok(digit[0]) && !digit[1]) {
+				ev.digit = digit[0];
+				/* DTMF-Duration is in 8 kHz samples (src/switch_channel.c switch_channel_dequeue_dtmf) */
+				ev.duration_ms = dur ? (uint32_t)(strtoul(dur, NULL, 10) / 8) : 0;
+				queue_event(t, ev);
+				wake = 1;
+			}
+		} else {
+			int hold = event->event_id == SWITCH_EVENT_CHANNEL_HOLD;
+
+			if (t->held != hold) {
+				tap_ev_t ev = {hold ? TAP_EV_HOLD : TAP_EV_UNHOLD, tap_capture_ms(&t->cap), 0, 0};
+
+				t->held = hold;
+				queue_event(t, ev);
+				wake = 1;
+			}
+		}
+		pthread_mutex_unlock(&t->mutex);
+		if (wake) { tap_ws_wake(t); }
+		tap_reg_put(&tap_globals.reg, &t->node);
+	}
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Media bug */
+
+typedef struct {
+	tap_t *t;
+	int pushed;
+} push_ctx_t;
+
+/* Under t->mutex, from tap_capture_feed. */
+static void push_frame(void *ctx, const int16_t *frame, size_t bytes, uint64_t ts_ms)
+{
+	push_ctx_t *c = ctx;
+
+	if (tap_buffer_push(c->t->ring, frame, bytes, ts_ms) == 1) { atomic_fetch_add(&tap_globals.frames_dropped, 1); }
+	c->pushed = 1;
+}
+
+/* Copies one frame from the bug into the tap. 0 when the bug had none to give. */
+static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_ctx_t *ctx)
+{
+	switch_frame_t frame = {0};
+	const int16_t *pcm = t->raw;
+	uint32_t channels, samples;
+
+	frame.data = t->raw;
+	/* switch_core_media_bug_read checks buflen against one channel's bytes but writes both channels in
+	 * stereo (src/switch_core_media_bug.c switch_core_media_bug_read, memcpy of bytes * 2): give it half. */
+	frame.buflen = sizeof(t->raw) / 2;
+	if (switch_core_media_bug_read(bug, &frame, fill) != SWITCH_STATUS_SUCCESS || !frame.datalen) { return 0; }
+	channels = frame.channels ? frame.channels : 1;
+	/* a stereo codec in a mono mix: not a format this tap can carry */
+	if ((int)channels != t->channels) { return 1; }
+	samples = frame.datalen / 2 / channels;
+	if ((int)frame.rate != t->opt.rate) {
+		if (!t->resampler || t->resampler_from != (int)frame.rate) {
+			/* The one allocation on this thread: at the first frame and when the codec rate changes, never
+			 * per frame. Sized for the largest read, so processing never reallocates
+			 * (src/switch_resample.c switch_resample_process). */
+			if (t->resampler) { switch_resample_destroy(&t->resampler); }
+			if (switch_resample_create(&t->resampler, frame.rate, (uint32_t)t->opt.rate,
+									   (uint32_t)(sizeof(t->raw) / sizeof(int16_t)), SWITCH_RESAMPLE_QUALITY,
+									   channels) != SWITCH_STATUS_SUCCESS) {
+				t->resampler = NULL;
+				return 0;
+			}
+			t->resampler_from = (int)frame.rate;
+		}
+		samples = switch_resample_process(t->resampler, t->raw, samples);
+		pcm = t->resampler->to;
+	}
+	pthread_mutex_lock(&t->mutex);
+	tap_capture_feed(&t->cap, pcm, samples, push_frame, ctx);
+	pthread_mutex_unlock(&t->mutex);
+	return 1;
+}
+
+static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
+{
+	push_ctx_t ctx = {t, 0};
+	int got = 0;
+
+	/* finished: the receiver stopped the tap or it gave up; returning false prunes the bug */
+	if (atomic_load(&t->finished)) { return SWITCH_FALSE; }
+	/* Take frames only while both directions have one, so caller and agent stay aligned. The read and
+	 * write sides fill on different threads and clocks; reading with fill off at once, as record_session
+	 * does, pads a direction that is a moment late with silence (src/switch_core_media_bug.c
+	 * switch_core_media_bug_read, fill_write). Read until empty, also while paused, so paused audio is
+	 * consumed here and never comes out later. */
+	while (bug_take(t, bug, SWITCH_TRUE, &ctx)) { got = 1; }
+	if (got) {
+		t->starved = 0;
+	} else if (++t->starved >= TAP_STARVED_PINGS) {
+		/* One side has stopped (hold, one-way audio, silence suppression): carry on with what there is,
+		 * one frame per read, padded. */
+		(void)bug_take(t, bug, SWITCH_FALSE, &ctx);
+	}
+	if (ctx.pushed) { tap_ws_wake(t); }
+	return SWITCH_TRUE;
+}
+
+/* Runs once, on any thread, after the last media callback (the core holds the bug list write lock). */
+static void bug_close(tap_t *t)
+{
+	if (t->resampler) { switch_resample_destroy(&t->resampler); }
+	pthread_mutex_lock(&t->mutex);
+	t->bug = NULL;
+	t->bug_closed = 1;
+	if (!t->stop_requested) {
+		t->stop_requested = 1;
+		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "hangup");
+	}
+	pthread_mutex_unlock(&t->mutex);
+	tap_ws_wake(t);
+	/* last access to t from this side */
+	tap_reg_release(&t->node, TAP_HOLD_BUG);
+}
+
+static switch_bool_t bug_callback(switch_media_bug_t *bug, void *user_data, switch_abc_type_t type)
+{
+	tap_t *t = user_data;
+
+	switch (type) {
+	case SWITCH_ABC_TYPE_READ_PING:
+		return bug_read(t, bug);
+	case SWITCH_ABC_TYPE_CLOSE:
+		bug_close(t);
+		return SWITCH_TRUE;
+	default:
+		return SWITCH_TRUE;
+	}
+}
+
+/* Removes the bug of t if it still has one; its CLOSE callback runs on this thread. */
+static void remove_bug(tap_t *t)
+{
+	switch_core_session_t *session;
+	switch_media_bug_t *bug;
+
+	pthread_mutex_lock(&t->mutex);
+	bug = t->bug;
+	pthread_mutex_unlock(&t->mutex);
+	if (!bug) { return; }
+	/* The read lock keeps the session, and with it the bug's pool memory, alive. If the bug was pruned
+	 * meanwhile, remove finds nothing (src/switch_core_media_bug.c switch_core_media_bug_remove). */
+	session = switch_core_session_locate(t->node.uuid);
+	if (!session) { return; }
+	switch_core_media_bug_remove(session, &bug);
+	switch_core_session_rwunlock(session);
+}
+
+static void request_stop(tap_t *t, const char *reason)
+{
+	pthread_mutex_lock(&t->mutex);
+	if (!t->stop_requested) {
+		t->stop_requested = 1;
+		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "%s", reason);
+	}
+	pthread_mutex_unlock(&t->mutex);
+	remove_bug(t);
+	tap_ws_wake(t);
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Start */
+
+static int word_ok(const char *s, size_t max, const char *extra)
+{
+	size_t i, n = strlen(s);
+
+	if (n == 0 || n > max) { return 0; }
+	for (i = 0; i < n; i++) {
+		if (!isalnum((unsigned char)s[i]) && !strchr(extra, s[i])) { return 0; }
+	}
+	return 1;
+}
+
+/* A bearer token from a channel variable: printable ASCII without spaces, as in the options. */
+static int token_ok(const char *s)
+{
+	size_t i, n = strlen(s);
+
+	if (n == 0 || n > TAP_BEARER_MAX) { return 0; }
+	for (i = 0; i < n; i++) {
+		if ((unsigned char)s[i] < 0x21 || (unsigned char)s[i] > 0x7e) { return 0; }
+	}
+	return 1;
+}
+
+static void copy_label(char *out, size_t len, const char *in)
+{
+	/* SIP values: cut, and sent as JSON strings (tap_msg_start makes them valid UTF-8) */
+	(void)snprintf(out, len, "%s", in ? in : "");
+}
+
+/* A started_at that no other tap has: time in microseconds, moved on by one if taken. */
+static int64_t unique_start_us(void)
+{
+	int64_t now = (int64_t)switch_time_now(), last = atomic_load(&tap_globals.last_started_us);
+
+	for (;;) {
+		int64_t want = now > last ? now : last + 1;
+
+		if (atomic_compare_exchange_weak(&tap_globals.last_started_us, &last, want)) { return want; }
+	}
+}
+
+static switch_status_t start_tap(switch_core_session_t *session, const char *url_arg, const char *json, char *err,
+								 size_t errlen)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	switch_caller_profile_t *profile = switch_channel_get_caller_profile(channel);
+	switch_media_bug_flag_t flags = SMBF_READ_PING;
+	switch_media_bug_t *bug = NULL;
+	tap_conf_t *conf = NULL;
+	tap_options_t opt;
+	tap_url_t url;
+	const char *s, *url_text;
+	tap_t *t = NULL;
+	int channels, rc;
+	switch_status_t status = SWITCH_STATUS_FALSE;
+
+	memset(&opt, 0, sizeof(opt));
+	if (!atomic_load(&tap_globals.accepting)) {
+		(void)snprintf(err, errlen, "module is stopping");
+		goto refused;
+	}
+	conf = malloc(sizeof(*conf));
+	if (!conf) {
+		(void)snprintf(err, errlen, "out of memory");
+		goto refused;
+	}
+	pthread_mutex_lock(&tap_globals.conf_mutex);
+	*conf = tap_globals.conf;
+	pthread_mutex_unlock(&tap_globals.conf_mutex);
+
+	/* explicit argument, then channel variable, then config */
+	url_text =
+		!zstr(url_arg) && strcmp(url_arg, "default") ? url_arg : switch_channel_get_variable(channel, "audio_tap_url");
+	if (zstr(url_text)) { url_text = conf->default_url; }
+	if (zstr(url_text)) {
+		(void)snprintf(err, errlen, "no URL given and no default-url configured");
+		goto refused;
+	}
+	if (zstr(json)) { json = switch_channel_get_variable(channel, "audio_tap_options"); }
+	if (tap_options_parse(json, &opt, err, errlen)) { goto refused; }
+	if (!opt.subprotocol_set) { opt.subprotocol = conf->default_subprotocol; }
+	if (!opt.bearer[0]) {
+		s = switch_channel_get_variable(channel, "audio_tap_bearer");
+		if (!zstr(s)) {
+			if (!token_ok(s)) {
+				(void)snprintf(err, errlen, "invalid audio_tap_bearer");
+				goto refused;
+			}
+			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", s);
+		} else {
+			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
+		}
+	}
+	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }
+	if (!url.tls && !conf->allow_insecure) {
+		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
+		goto refused;
+	}
+	channels = opt.mix == TAP_MIX_STEREO ? 2 : 1;
+	t = tap_alloc((size_t)conf->buffer_seconds * (1000 / TAP_FRAME_MS), opt.rate, channels);
+	if (!t) {
+		(void)snprintf(err, errlen, "out of memory");
+		goto refused;
+	}
+	/* the tap owns the options from here: its free wipes them */
+	t->opt = opt;
+	memset(&opt, 0, sizeof(opt));
+	t->url = url;
+	tap_url_redact(url_text, t->url_redacted, sizeof(t->url_redacted));
+	t->tls = url.tls;
+	(void)snprintf(t->authority, sizeof(t->authority), strchr(url.host, ':') ? "[%s]" : "%s", url.host);
+	if (url.port != (url.tls ? 443 : 80)) {
+		size_t n = strlen(t->authority);
+
+		(void)snprintf(t->authority + n, sizeof(t->authority) - n, ":%d", url.port);
+	}
+	(void)tap_mix_layout(t->opt.mix, t->layout);
+	(void)tap_rfc3339(unique_start_us(), t->started_at, sizeof(t->started_at));
+	copy_label(t->sip_call_id, sizeof(t->sip_call_id), switch_channel_get_variable(channel, "sip_call_id"));
+	copy_label(t->caller, sizeof(t->caller), profile ? profile->caller_id_number : NULL);
+	copy_label(t->callee, sizeof(t->callee), profile ? profile->destination_number : NULL);
+	t->ping_interval_ms = conf->ping_interval_s * 1000;
+	t->ping_timeout_ms = conf->ping_timeout_s * 1000;
+	t->connect_timeout_ms = conf->connect_timeout_ms;
+	t->reconnect_min_ms = conf->reconnect_min_ms;
+	t->reconnect_max_ms = conf->reconnect_max_ms;
+	t->max_message_bytes = (size_t)conf->max_message_bytes;
+	tap_rx_init(&t->rx, t->max_message_bytes);
+	t->rnd = (uint64_t)switch_time_now() ^ (uint64_t)(uintptr_t)t;
+	(void)snprintf(t->node.uuid, sizeof(t->node.uuid), "%s", switch_core_session_get_uuid(session));
+	(void)snprintf(t->node.name, sizeof(t->node.name), "%s", t->opt.name);
+
+	rc = tap_reg_add(&tap_globals.reg, &t->node, (size_t)conf->max_taps);
+	if (rc) {
+		(void)snprintf(err, errlen, rc == -1 ? "a tap of this name already runs on this call" : "max-taps reached");
+		tap_discard(t);
+		t = NULL;
+		goto refused;
+	}
+
+	if (t->opt.mix == TAP_MIX_STEREO) {
+		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM | SMBF_STEREO; /* read: caller, left; write: agent */
+	} else if (t->opt.mix == TAP_MIX_MONO_CALLER) {
+		flags |= SMBF_READ_STREAM;
+	} else if (t->opt.mix == TAP_MIX_MONO_AGENT) {
+		flags |= SMBF_WRITE_STREAM;
+	} else {
+		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM; /* mixed by the core */
+	}
+	if (switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback, t, 0, flags, &bug) !=
+		SWITCH_STATUS_SUCCESS) {
+		(void)snprintf(err, errlen, "cannot attach the media bug");
+		pthread_mutex_lock(&t->mutex);
+		t->stop_requested = 1;
+		t->bug_closed = 1;
+		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "error");
+		pthread_mutex_unlock(&t->mutex);
+		/* no bug, so nothing will close it: give its hold up here and let the service thread free it */
+		tap_ws_wake(t);
+		tap_reg_release(&t->node, TAP_HOLD_BUG);
+		tap_reg_put(&tap_globals.reg, &t->node);
+		t = NULL;
+		goto refused;
+	}
+	pthread_mutex_lock(&t->mutex);
+	/* a hangup can close the bug before this line */
+	if (!t->bug_closed) { t->bug = bug; }
+	pthread_mutex_unlock(&t->mutex);
+	atomic_fetch_add(&tap_globals.started, 1);
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), url.tls ? SWITCH_LOG_INFO : SWITCH_LOG_WARNING,
+					  "audio_tap %s started to %s%s\n", t->node.name, t->url_redacted,
+					  url.tls ? "" : " (unencrypted: allow-insecure is on)");
+	tap_ws_wake(t);
+	tap_reg_put(&tap_globals.reg, &t->node);
+	status = SWITCH_STATUS_SUCCESS;
+	goto done;
+
+refused:
+	atomic_fetch_add(&tap_globals.refused, 1);
+done:
+	tap_options_free(&opt);
+	if (conf) {
+		explicit_bzero(conf, sizeof(*conf));
+		free(conf);
+	}
+	return status;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Status and stats */
+
+static char *status_json(tap_t *t)
+{
+	cJSON *o = cJSON_CreateObject();
+	char *out;
+
+	if (!o) { return NULL; }
+	pthread_mutex_lock(&t->mutex);
+	cJSON_AddStringToObject(o, "name", t->node.name);
+	cJSON_AddStringToObject(o, "state", tap_state_name(t));
+	cJSON_AddBoolToObject(o, "paused", t->paused);
+	cJSON_AddStringToObject(o, "url", t->url_redacted);
+	cJSON_AddStringToObject(o, "subprotocol",
+							t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1");
+	cJSON_AddNumberToObject(o, "rate", t->opt.rate);
+	cJSON_AddNumberToObject(o, "channels", t->channels);
+	cJSON_AddStringToObject(o, "started_at", t->started_at);
+	cJSON_AddNumberToObject(o, "frames_dropped",
+							(double)(tap_buffer_dropped(t->ring) + atomic_load(&t->drain_dropped)));
+	cJSON_AddNumberToObject(o, "buffered_frames", (double)tap_buffer_count(t->ring));
+	if (t->last_error[0]) {
+		cJSON_AddStringToObject(o, "last_error", t->last_error);
+	} else {
+		cJSON_AddNullToObject(o, "last_error");
+	}
+	if (t->rtt_ms >= 0) {
+		cJSON_AddNumberToObject(o, "last_ping_rtt_ms", (double)t->rtt_ms);
+	} else {
+		cJSON_AddNullToObject(o, "last_ping_rtt_ms");
+	}
+	pthread_mutex_unlock(&t->mutex);
+	cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
+	cJSON_AddNumberToObject(o, "bytes_sent", (double)atomic_load(&t->bytes_sent));
+	cJSON_AddNumberToObject(o, "reconnects", (double)atomic_load(&t->reconnects));
+	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&t->events_dropped));
+	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&t->dtmf_suppressed));
+	cJSON_AddNumberToObject(o, "server_messages", (double)atomic_load(&t->server_messages));
+	cJSON_AddNumberToObject(o, "invalid_server_messages", (double)atomic_load(&t->invalid_server_messages));
+	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&t->binary_rejected));
+	out = cJSON_PrintUnformatted(o);
+	cJSON_Delete(o);
+	return out;
+}
+
+static char *stats_json(void)
+{
+	tap_globals_t *g = &tap_globals;
+	cJSON *o = cJSON_CreateObject();
+	char *out;
+
+	if (!o) { return NULL; }
+	cJSON_AddNumberToObject(o, "active_taps", (double)tap_reg_count(&g->reg));
+	cJSON_AddNumberToObject(o, "taps_started", (double)atomic_load(&g->started));
+	cJSON_AddNumberToObject(o, "taps_refused", (double)atomic_load(&g->refused));
+	cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&g->frames_sent));
+	cJSON_AddNumberToObject(o, "frames_dropped",
+							(double)(atomic_load(&g->frames_dropped) + atomic_load(&g->drain_dropped)));
+	cJSON_AddNumberToObject(o, "bytes_sent", (double)atomic_load(&g->bytes_sent));
+	cJSON_AddNumberToObject(o, "reconnects", (double)atomic_load(&g->reconnects));
+	cJSON_AddNumberToObject(o, "connect_failures", (double)atomic_load(&g->connect_failures));
+	cJSON_AddNumberToObject(o, "ping_timeouts", (double)atomic_load(&g->ping_timeouts));
+	cJSON_AddNumberToObject(o, "server_stops", (double)atomic_load(&g->server_stops));
+	cJSON_AddNumberToObject(o, "server_messages", (double)atomic_load(&g->server_messages));
+	cJSON_AddNumberToObject(o, "invalid_server_messages", (double)atomic_load(&g->invalid_server_messages));
+	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&g->binary_rejected));
+	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
+	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
+	out = cJSON_PrintUnformatted(o);
+	cJSON_Delete(o);
+	return out;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Config */
+
+static switch_status_t check_file(const char *path, const char *param, int secret, char *err, size_t errlen)
+{
+	struct stat st;
+	FILE *f;
+
+	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
+	if (stat(path, &st) || !S_ISREG(st.st_mode)) {
+		(void)snprintf(err, errlen, "%s is not a file", param);
+		return SWITCH_STATUS_FALSE;
+	}
+	if (secret && (st.st_mode & S_IRWXO)) {
+		(void)snprintf(err, errlen, "%s must not be accessible to other users", param);
+		return SWITCH_STATUS_FALSE;
+	}
+	f = fopen(path, "r");
+	if (!f) {
+		(void)snprintf(err, errlen, "%s cannot be read", param);
+		return SWITCH_STATUS_FALSE;
+	}
+	fclose(f);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* Reads audio_tap.conf through switch_xml_config into fixed buffers, then validates it all here:
+ * switch_xml_config replaces a bad value with the default and carries on (src/switch_xml_config.c
+ * switch_xml_config_parse_event), and an unknown name would go unnoticed. */
+static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
+{
+	tap_conf_raw_t *raw = calloc(1, sizeof(*raw));
+	struct {
+		const char *key;
+		char *buf;
+		size_t len;
+	} map[] = {
+#define MAP(key, field) {key, raw ? raw->field : NULL, sizeof(raw->field)}
+		MAP("default-url", default_url),
+		MAP("default-subprotocol", default_subprotocol),
+		MAP("allow-insecure", allow_insecure),
+		MAP("tls-verify", tls_verify),
+		MAP("tls-ca-file", tls_ca_file),
+		MAP("tls-client-cert", tls_client_cert),
+		MAP("tls-client-key", tls_client_key),
+		MAP("auth-bearer", auth_bearer),
+		MAP("connect-timeout-ms", connect_timeout_ms),
+		MAP("ping-interval-s", ping_interval_s),
+		MAP("ping-timeout-s", ping_timeout_s),
+		MAP("buffer-seconds", buffer_seconds),
+		MAP("reconnect-min-ms", reconnect_min_ms),
+		MAP("reconnect-max-ms", reconnect_max_ms),
+		MAP("max-taps", max_taps),
+		MAP("max-message-bytes", max_message_bytes),
+#undef MAP
+	};
+	enum { N = sizeof(map) / sizeof(*map) };
+	switch_xml_config_string_options_t sopt[N];
+	switch_xml_config_item_t items[N + 1];
+	switch_xml_t xml, cfg, settings, param;
+	switch_status_t status = SWITCH_STATUS_FALSE;
+	size_t i;
+
+	if (!raw) {
+		(void)snprintf(err, errlen, "out of memory");
+		return SWITCH_STATUS_FALSE;
+	}
+	xml = switch_xml_open_cfg(CONF_FILE, &cfg, NULL);
+	if (!xml) {
+		(void)snprintf(err, errlen, "cannot open %s", CONF_FILE);
+		goto done;
+	}
+	settings = switch_xml_child(cfg, "settings");
+	for (param = settings ? switch_xml_child(settings, "param") : NULL; param; param = param->next) {
+		const char *name = switch_xml_attr_soft(param, "name");
+		switch_xml_t other;
+		int count = 0;
+
+		for (i = 0; i < N && strcmp(name, map[i].key); i++) {}
+		for (other = switch_xml_child(settings, "param"); other; other = other->next) {
+			count += !strcmp(name, switch_xml_attr_soft(other, "name"));
+		}
+		if (i == N || count > 1) {
+			/* names are not secret; values are never quoted */
+			(void)snprintf(err, errlen, "%s parameter \"%.64s\" in %s", i == N ? "unknown" : "repeated", name,
+						   CONF_FILE);
+			switch_xml_free(xml);
+			goto done;
+		}
+	}
+	switch_xml_free(xml);
+
+	for (i = 0; i < N; i++) {
+		sopt[i].pool = NULL;
+		sopt[i].length = map[i].len;
+		sopt[i].validation_regex = NULL;
+		SWITCH_CONFIG_SET_ITEM(items[i], map[i].key, SWITCH_CONFIG_STRING, 0, map[i].buf, NULL, &sopt[i], NULL, NULL);
+	}
+	items[N] = (switch_xml_config_item_t)SWITCH_CONFIG_ITEM_END();
+	if (switch_xml_config_parse_module_settings(CONF_FILE, SWITCH_FALSE, items) != SWITCH_STATUS_SUCCESS) {
+		(void)snprintf(err, errlen, "cannot read %s", CONF_FILE);
+		goto done;
+	}
+	if (tap_conf_parse(raw, out, err, errlen)) { goto done; }
+	if (out->default_url[0]) {
+		tap_url_t url;
+
+		if (tap_url_parse(out->default_url, &url, err, errlen)) { goto done; }
+	}
+	if (check_file(out->tls_ca_file, "tls-ca-file", 0, err, errlen) ||
+		check_file(out->tls_client_cert, "tls-client-cert", 0, err, errlen) ||
+		check_file(out->tls_client_key, "tls-client-key", 1, err, errlen)) {
+		goto done;
+	}
+	status = SWITCH_STATUS_SUCCESS;
+done:
+	if (status != SWITCH_STATUS_SUCCESS) { explicit_bzero(out, sizeof(*out)); }
+	explicit_bzero(raw, sizeof(*raw));
+	free(raw);
+	return status;
+}
+
+static switch_status_t reload(char *err, size_t errlen)
+{
+	tap_conf_t *conf = calloc(1, sizeof(*conf));
+	switch_status_t status;
+
+	if (!conf) {
+		(void)snprintf(err, errlen, "out of memory");
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_mutex_lock(reload_mutex);
+	status = read_config(conf, err, errlen);
+	/* new TLS material for new connections; open ones keep theirs until they reconnect */
+	if (status == SWITCH_STATUS_SUCCESS) { status = tap_ws_reload(conf, err, errlen); }
+	if (status == SWITCH_STATUS_SUCCESS) {
+		pthread_mutex_lock(&tap_globals.conf_mutex);
+		tap_globals.conf = *conf;
+		pthread_mutex_unlock(&tap_globals.conf_mutex);
+	}
+	switch_mutex_unlock(reload_mutex);
+	if (status == SWITCH_STATUS_TIMEOUT) {
+		/* shortcut: the service thread may still read conf, so it is left allocated. Only happens when
+		 * that thread is stuck for seconds; a restart is the fix then. */
+		return SWITCH_STATUS_FALSE;
+	}
+	explicit_bzero(conf, sizeof(*conf));
+	free(conf);
+	return status;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* API and application */
+
+/* Splits off the next space separated word. NULL when none is left. */
+static char *next_word(char **p)
+{
+	char *w;
+
+	while (**p == ' ') { (*p)++; }
+	if (!**p) { return NULL; }
+	w = *p;
+	while (**p && **p != ' ') { (*p)++; }
+	if (**p) { *(*p)++ = '\0'; }
+	return w;
+}
+
+static char *rest(char *p)
+{
+	size_t n;
+
+	while (*p == ' ') { p++; }
+	n = strlen(p);
+	while (n && p[n - 1] == ' ') { p[--n] = '\0'; }
+	return p;
+}
+
+static void tap_cmd(const char *uuid, const char *verb, char *args, switch_stream_handle_t *stream)
+{
+	char err[256] = "";
+	char *name = next_word(&args), *why = rest(args);
+	tap_t *t;
+
+	if (!strcmp(verb, "start")) {
+		switch_core_session_t *session = switch_core_session_locate(uuid);
+
+		if (!session) {
+			stream->write_function(stream, "-ERR no such channel\n");
+			return;
+		}
+		/* name here is the URL, why the options */
+		if (start_tap(session, name, why, err, sizeof(err)) == SWITCH_STATUS_SUCCESS) {
+			stream->write_function(stream, "+OK\n");
+		} else {
+			stream->write_function(stream, "-ERR %s\n", err);
+		}
+		switch_core_session_rwunlock(session);
+		return;
+	}
+	if (strcmp(verb, "stop") && strcmp(verb, "pause") && strcmp(verb, "resume") && strcmp(verb, "status")) {
+		stream->write_function(stream, "-USAGE: %s\n", USAGE);
+		return;
+	}
+	if (name && !word_ok(name, TAP_NAME_MAX, "_.-")) {
+		stream->write_function(stream, "-ERR invalid tap name\n");
+		return;
+	}
+	t = (tap_t *)tap_reg_get(&tap_globals.reg, uuid, name ? name : "default");
+	if (!t) {
+		stream->write_function(stream, "-ERR no such tap\n");
+		return;
+	}
+	if (!strcmp(verb, "stop")) {
+		if (*why && !word_ok(why, TAP_REASON_MAX - 1, "_.:-")) {
+			stream->write_function(stream, "-ERR reason: up to 63 of A-Z a-z 0-9 _ . : -\n");
+		} else {
+			request_stop(t, *why ? why : "api");
+			stream->write_function(stream, "+OK\n");
+		}
+	} else if (!strcmp(verb, "pause") || !strcmp(verb, "resume")) {
+		int pause = verb[0] == 'p';
+
+		pthread_mutex_lock(&t->mutex);
+		if (t->paused != pause) {
+			tap_ev_t ev = {pause ? TAP_EV_PAUSE : TAP_EV_RESUME, 0, 0, 0};
+
+			if (pause) {
+				tap_capture_pause(&t->cap);
+				t->ever_paused = 1;
+			} else {
+				/* before capture restarts: the first frame after the resume carries the gap flag */
+				tap_buffer_mark_resume(t->ring);
+				tap_capture_resume(&t->cap);
+			}
+			t->paused = pause;
+			ev.ts_ms = tap_capture_ms(&t->cap);
+			t->latest_pr = ev;
+			queue_event(t, ev);
+		}
+		pthread_mutex_unlock(&t->mutex);
+		tap_ws_wake(t);
+		stream->write_function(stream, "+OK\n");
+	} else if (!strcmp(verb, "status")) {
+		char *json = status_json(t);
+
+		stream->write_function(stream, "%s\n", json ? json : "-ERR out of memory");
+		switch_safe_free(json);
+	}
+	tap_reg_put(&tap_globals.reg, &t->node);
+}
+
+SWITCH_STANDARD_API(audio_tap_api)
+{
+	char *buf, *p, *first, *verb;
+
+	if (zstr(cmd) || strlen(cmd) > CMD_MAX) {
+		stream->write_function(stream, "-USAGE: %s\n", USAGE);
+		return SWITCH_STATUS_SUCCESS;
+	}
+	buf = strdup(cmd);
+	if (!buf) {
+		stream->write_function(stream, "-ERR out of memory\n");
+		return SWITCH_STATUS_SUCCESS;
+	}
+	p = buf;
+	first = next_word(&p);
+	verb = next_word(&p);
+	if (first && !verb && !strcmp(first, "version")) {
+		stream->write_function(stream, "%s\n", TAP_VERSION);
+	} else if (first && !verb && !strcmp(first, "stats")) {
+		char *json = stats_json();
+
+		stream->write_function(stream, "%s\n", json ? json : "-ERR out of memory");
+		switch_safe_free(json);
+	} else if (first && !verb && !strcmp(first, "reload")) {
+		char err[256] = "";
+
+		if (reload(err, sizeof(err)) == SWITCH_STATUS_SUCCESS) {
+			stream->write_function(stream, "+OK\n");
+		} else {
+			stream->write_function(stream, "-ERR %s\n", err);
+		}
+	} else if (first && verb && strlen(first) <= TAP_UUID_MAX) {
+		tap_cmd(first, verb, p, stream);
+	} else {
+		stream->write_function(stream, "-USAGE: %s\n", USAGE);
+	}
+	/* the options may hold a token */
+	explicit_bzero(buf, strlen(cmd));
+	free(buf);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+SWITCH_STANDARD_APP(audio_tap_app)
+{
+	char err[256] = "";
+	char *buf = zstr(data) ? NULL : strdup(data), *p = buf, *url = NULL;
+
+	if (buf && strlen(buf) > CMD_MAX) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR, "audio_tap: arguments too long\n");
+	} else {
+		if (p) { url = next_word(&p); }
+		if (start_tap(session, url, p ? rest(p) : NULL, err, sizeof(err)) != SWITCH_STATUS_SUCCESS) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR, "audio_tap: %s\n", err);
+		}
+	}
+	if (buf) {
+		explicit_bzero(buf, strlen(data));
+		free(buf);
+	}
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Load and unload */
+
+static void free_subclasses(size_t count)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++) { switch_event_free_subclass(subclasses[i]); }
+}
+
+static void unbind_events(void)
+{
+	/* unbind waits for handlers in flight (src/switch_event.c switch_event_unbind takes RWLOCK) */
+	if (dtmf_node) { switch_event_unbind(&dtmf_node); }
+	if (hold_node) { switch_event_unbind(&hold_node); }
+	if (unhold_node) { switch_event_unbind(&unhold_node); }
+}
+
+SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
+{
+	switch_api_interface_t *api;
+	switch_application_interface_t *app;
+	char err[256] = "";
+	tap_conf_t *conf;
+	size_t i;
+
+	/* a load after an unload starts from nothing */
+	memset(&tap_globals, 0, sizeof(tap_globals));
+	dtmf_node = hold_node = unhold_node = NULL;
+	tap_globals.pool = pool;
+	if (tap_reg_init(&tap_globals.reg) || pthread_mutex_init(&tap_globals.conf_mutex, NULL) ||
+		switch_mutex_init(&reload_mutex, SWITCH_MUTEX_NESTED, pool) != SWITCH_STATUS_SUCCESS) {
+		return SWITCH_STATUS_FALSE;
+	}
+	conf = calloc(1, sizeof(*conf));
+	if (!conf || read_config(conf, err, sizeof(err)) != SWITCH_STATUS_SUCCESS) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mod_audio_tap not loaded: %s\n",
+						  conf ? err : "out of memory");
+		free(conf);
+		return SWITCH_STATUS_FALSE;
+	}
+	tap_globals.conf = *conf;
+	explicit_bzero(conf, sizeof(*conf));
+	free(conf);
+
+	/* before the service thread starts: it reads the module's lock */
+	*module_interface = switch_loadable_module_create_module_interface(pool, modname);
+	tap_globals.module = *module_interface;
+	for (i = 0; i < sizeof(subclasses) / sizeof(*subclasses); i++) {
+		if (switch_event_reserve_subclass(subclasses[i]) != SWITCH_STATUS_SUCCESS) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mod_audio_tap not loaded: cannot reserve %s\n",
+							  subclasses[i]);
+			free_subclasses(i);
+			return SWITCH_STATUS_FALSE;
+		}
+	}
+	if (tap_ws_start(&tap_globals.conf) != SWITCH_STATUS_SUCCESS) {
+		free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
+		return SWITCH_STATUS_FALSE;
+	}
+	if (switch_event_bind_removable(modname, SWITCH_EVENT_DTMF, SWITCH_EVENT_SUBCLASS_ANY, on_channel_event, NULL,
+									&dtmf_node) != SWITCH_STATUS_SUCCESS ||
+		switch_event_bind_removable(modname, SWITCH_EVENT_CHANNEL_HOLD, SWITCH_EVENT_SUBCLASS_ANY, on_channel_event,
+									NULL, &hold_node) != SWITCH_STATUS_SUCCESS ||
+		switch_event_bind_removable(modname, SWITCH_EVENT_CHANNEL_UNHOLD, SWITCH_EVENT_SUBCLASS_ANY, on_channel_event,
+									NULL, &unhold_node) != SWITCH_STATUS_SUCCESS) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mod_audio_tap not loaded: cannot bind events\n");
+		unbind_events();
+		tap_ws_stop();
+		free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
+		return SWITCH_STATUS_FALSE;
+	}
+
+	SWITCH_ADD_API(api, "audio_tap", "Stream call audio to a WebSocket receiver", audio_tap_api, USAGE);
+	SWITCH_ADD_APP(app, "audio_tap", "Stream call audio to a WebSocket receiver",
+				   "Starts a listen-only audio tap on this channel.", audio_tap_app, APP_USAGE, SAF_NONE);
+	switch_console_set_complete("add audio_tap ::console::list_uuid start");
+	switch_console_set_complete("add audio_tap ::console::list_uuid stop");
+	switch_console_set_complete("add audio_tap ::console::list_uuid pause");
+	switch_console_set_complete("add audio_tap ::console::list_uuid resume");
+	switch_console_set_complete("add audio_tap ::console::list_uuid status");
+	switch_console_set_complete("add audio_tap stats");
+	switch_console_set_complete("add audio_tap version");
+	switch_console_set_complete("add audio_tap reload");
+	atomic_store(&tap_globals.accepting, 1);
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO, "mod_audio_tap %s loaded\n", TAP_VERSION);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* Bugs whose CLOSE has not run yet. */
+static size_t open_bugs(void)
+{
+	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
+	size_t n, i, open = 0;
+
+	if (!all) { return 1; }
+	n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT);
+	for (i = 0; i < n; i++) {
+		open += !(atomic_load(&all[i]->released) & TAP_HOLD_BUG);
+		tap_reg_put(&tap_globals.reg, all[i]);
+	}
+	free(all);
+	return open;
+}
+
+SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown)
+{
+	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
+	size_t n, i, waited;
+
+	atomic_store(&tap_globals.accepting, 0);
+	unbind_events();
+	switch_console_set_complete("del audio_tap");
+	if (all) {
+		n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT);
+		for (i = 0; i < n; i++) {
+			request_stop((tap_t *)all[i], "shutdown");
+			tap_reg_put(&tap_globals.reg, all[i]);
+		}
+		free(all);
+	}
+	/* No bug may call into this code once it is unmapped. */
+	for (waited = 0; open_bugs() && waited < SHUTDOWN_BUG_MS; waited += 50) { switch_yield(50000); }
+	if (open_bugs()) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_CRIT,
+						  "mod_audio_tap: media bugs still attached, the module stays in memory\n");
+		return SWITCH_STATUS_NOUNLOAD;
+	}
+	for (waited = 0; tap_reg_count(&tap_globals.reg) && waited < SHUTDOWN_DRAIN_MS; waited += 50) {
+		switch_yield(50000);
+	}
+	tap_ws_stop();
+	free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
+	tap_reg_destroy(&tap_globals.reg);
+	pthread_mutex_destroy(&tap_globals.conf_mutex);
+	explicit_bzero(&tap_globals.conf, sizeof(tap_globals.conf));
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

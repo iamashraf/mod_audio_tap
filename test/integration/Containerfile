@@ -1,0 +1,6 @@
+# Integration test runner: Python with the pinned test requirements. Built by `make integration`.
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE}
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install -q --disable-pip-version-check --no-cache-dir --require-hashes -r /tmp/requirements.txt
+USER 10001:10001

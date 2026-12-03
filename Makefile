@@ -2,8 +2,8 @@
 include versions.env
 -include mk/*.mk
 
-SRC := mod_audio_tap.c tap_ws.c tap_proto.c tap_buffer.c tap_options.c
-HDR := tap_ws.h tap_proto.h tap_buffer.h tap_options.h tap_json.h
+SRC := mod_audio_tap.c tap_ws.c tap_proto.c tap_buffer.c tap_options.c tap_core.c tap_capture.c tap_reg.c
+HDR := tap_ws.h tap_proto.h tap_buffer.h tap_options.h tap_json.h tap_core.h tap_capture.h tap_reg.h
 VERSION := 0.1.0
 HARDEN := -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security -Werror=format-security
 CFLAGS += $(shell pkg-config --cflags freeswitch libwebsockets) $(HARDEN) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DTAP_VERSION=\"$(VERSION)\"

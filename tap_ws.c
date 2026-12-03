@@ -1,0 +1,1106 @@
+/*
+ * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+ * Copyright (C) 2026, mod_audio_tap contributors
+ *
+ * Version: MPL 2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * Contributor(s):
+ *
+ * tap_ws.c -- libwebsockets client, service thread and tap lifetime
+ *
+ */
+
+/* Everything here except tap_ws_wake, tap_ws_poke, tap_alloc and tap_state_name runs on the one lws
+ * service thread, or on the load/unload thread while that thread is not running. lws is built with
+ * LWS_MAX_SMP 1: one service thread, and lws_cancel_service is the only call other threads make. */
+#include "tap_ws.h"
+#include "tap_proto.h"
+
+#include <libwebsockets.h>
+
+#define TAP_PROTOCOL "audio-tap" /* our lws protocol entry; the offered subprotocol is set per connect */
+#define TICK_US (20 * LWS_US_PER_MS)
+#define RELOAD_WAIT_US (5 * 1000000)
+/* The client handshake is built in this buffer: request line, path (2 KiB), bearer (4 KiB) and up to
+ * 16 headers of 1 KiB. lib/roles/http/client/client-http.c lws_generate_client_handshake. */
+#define SERV_BUF 32768
+/* Largest single write: a start message with 16 KiB of options and its own fields. */
+#define SCRATCH (LWS_PRE + 32768)
+
+_Static_assert(TAP_HDR_LEN + 48000 / 50 * 2 * 2 <= SCRATCH - LWS_PRE, "the largest audio frame fits");
+_Static_assert(TAP_OPTIONS_MAX + 4 * TAP_TEXT_MAX + 1024 <= SCRATCH - LWS_PRE, "the largest start fits");
+
+struct tap_vhost {
+	struct lws_vhost *vh;
+	unsigned users; /* connections bound to it */
+	tap_vhost_t *next;
+};
+
+typedef enum { RELOAD_IDLE, RELOAD_ASKED, RELOAD_OK, RELOAD_FAILED } reload_t;
+
+static struct {
+	struct lws_context *ctx;
+	switch_thread_t *thread;
+	atomic_int running;
+	/* Service thread only once it runs. The head is the vhost new connections use. */
+	tap_vhost_t *vhosts;
+	unsigned vhost_seq;
+	lws_sorted_usec_list_t tick;
+	int module_locked; /* holds a read lock on the module so `unload` without -f is refused */
+	unsigned char scratch[SCRATCH];
+	tap_node_t *snap[TAP_MAX_TAPS_LIMIT];
+	/* Reload hand-off, guarded by reload_mutex. */
+	pthread_mutex_t reload_mutex;
+	pthread_cond_t reload_cond;
+	const tap_conf_t *reload_conf;
+	reload_t reload;
+	char reload_err[128];
+} ws;
+
+/* lws's own keepalive is off: the tap sends its own pings, to measure RTT and apply ping-timeout-s.
+ * lib/core-net/wsi-timeout.c _lws_validity_confirmed_role: a zero hangup time disables it. The policy
+ * is kept by pointer on every wsi, so it lives as long as the module. */
+static const lws_retry_bo_t no_validity = {0};
+
+static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len);
+static void service_pass(void);
+static void conn_end(tap_t *t, struct lws *wsi, const char *why);
+
+static const struct lws_protocols protocols[] = {
+	{TAP_PROTOCOL, ws_callback, 0, 4096, 0, NULL, 0},
+	LWS_PROTOCOL_LIST_TERM,
+};
+
+static uint64_t now_ms(void) { return (uint64_t)(switch_micro_time_now() / 1000); }
+
+static void lws_log(int level, const char *line)
+{
+	/* lws lines end in a newline already. Only errors and warnings are enabled: lower levels print
+	 * handshake headers, the bearer token among them. */
+	switch_log_printf(SWITCH_CHANNEL_LOG, level == LLL_ERR ? SWITCH_LOG_ERROR : SWITCH_LOG_WARNING, "lws: %s", line);
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Tap memory */
+
+tap_t *tap_alloc(size_t ring_frames, int rate, int channels)
+{
+	size_t frame_bytes = tap_capture_frame_bytes(rate, channels);
+	size_t ring = tap_buffer_mem_size(frame_bytes, ring_frames);
+	/* the frame being built goes after the ring, aligned for int16_t */
+	size_t off = (ring + 15) & ~(size_t)15;
+	tap_t *t;
+
+	if (!frame_bytes || !ring || off < ring) { return NULL; }
+	t = calloc(1, sizeof(*t));
+	if (!t) { return NULL; }
+	/* malloc gives the max_align_t alignment the ring needs */
+	t->mem = malloc(off + frame_bytes);
+	if (!t->mem || pthread_mutex_init(&t->mutex, NULL)) {
+		free(t->mem);
+		free(t);
+		return NULL;
+	}
+	t->ring = tap_buffer_init(t->mem, ring, frame_bytes, ring_frames);
+	(void)tap_capture_init(&t->cap, rate, channels, (int16_t *)(void *)(t->mem + off), frame_bytes);
+	t->frame_bytes = frame_bytes;
+	t->channels = channels;
+	t->rtt_ms = -1;
+	t->last_seq_sent = -1;
+	t->state = t->pub_state = TAP_ST_NEW;
+	return t;
+}
+
+void tap_discard(tap_t *t)
+{
+	tap_rx_free(&t->rx);
+	tap_options_free(&t->opt);
+	pthread_mutex_destroy(&t->mutex);
+	free(t->mem);
+	/* metadata and headers can hold secrets too, and the path may carry a token */
+	explicit_bzero(t, sizeof(*t));
+	free(t);
+}
+
+const char *tap_state_name(const tap_t *t)
+{
+	switch (t->pub_state) {
+	case TAP_ST_NEW:
+		return "connecting";
+	case TAP_ST_CONNECTING:
+		return t->pub_connected_once ? "reconnecting" : "connecting";
+	case TAP_ST_OPEN:
+		return "connected";
+	case TAP_ST_BACKOFF:
+		return "reconnecting";
+	case TAP_ST_DRAINING:
+	case TAP_ST_CLOSING:
+		return "stopping";
+	case TAP_ST_DONE:
+	default:
+		return "stopped";
+	}
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Small helpers */
+
+static void set_state(tap_t *t, tap_state_t s)
+{
+	t->state = s;
+	pthread_mutex_lock(&t->mutex);
+	t->pub_state = s;
+	t->pub_connected_once = t->established_once;
+	pthread_mutex_unlock(&t->mutex);
+}
+
+static void set_error(tap_t *t, const char *why)
+{
+	pthread_mutex_lock(&t->mutex);
+	(void)snprintf(t->last_error, sizeof(t->last_error), "%s", why);
+	pthread_mutex_unlock(&t->mutex);
+}
+
+/* Fires an event whose body is a JSON object built from key/value pairs. */
+static void fire_obj(tap_t *t, const char *what, cJSON *obj)
+{
+	char *json = obj ? cJSON_PrintUnformatted(obj) : NULL;
+
+	tap_fire(t, what, json ? json : "{}");
+	switch_safe_free(json);
+	cJSON_Delete(obj);
+}
+
+static cJSON *obj_reason(const char *reason)
+{
+	cJSON *o = cJSON_CreateObject();
+
+	if (o) { cJSON_AddStringToObject(o, "reason", reason); }
+	return o;
+}
+
+static uint64_t frames_dropped(tap_t *t)
+{
+	uint64_t n;
+
+	pthread_mutex_lock(&t->mutex);
+	n = tap_buffer_dropped(t->ring);
+	pthread_mutex_unlock(&t->mutex);
+	return n + atomic_load(&t->drain_dropped);
+}
+
+static void kill_conn(tap_t *t)
+{
+	/* LWS_TO_KILL_ASYNC: closed from the event loop, never inside this call.
+	 * include/libwebsockets/lws-timeout-timer.h */
+	if (t->wsi) { lws_set_timeout(t->wsi, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC); }
+}
+
+static void want_write(tap_t *t)
+{
+	if (t->wsi && (t->state == TAP_ST_OPEN || t->state == TAP_ST_DRAINING || t->state == TAP_ST_CLOSING)) {
+		lws_callback_on_writable(t->wsi);
+	}
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Vhosts: one per TLS configuration. A reload makes a new one; the old one goes when unused, because
+ * lws_vhost_destroy closes the connections bound to it (lib/core-net/vhost.c lws_vhost_destroy). */
+
+static tap_vhost_t *vhost_new(const tap_conf_t *c, char *err, size_t errlen)
+{
+	struct lws_context_creation_info info;
+	char name[32];
+	tap_vhost_t *v = calloc(1, sizeof(*v));
+
+	if (!v) {
+		(void)snprintf(err, errlen, "out of memory");
+		return NULL;
+	}
+	memset(&info, 0, sizeof(info));
+	(void)snprintf(name, sizeof(name), "audio_tap-%u", ++ws.vhost_seq);
+	info.vhost_name = name; /* copied: lib/core-net/vhost.c lws_create_vhost */
+	info.port = CONTEXT_PORT_NO_LISTEN;
+	info.protocols = protocols;
+	/* without it the vhost gets no client TLS context (lib/tls/tls-client.c lws_context_init_client_ssl) */
+	info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+	/* A configured CA is the only trust anchor; otherwise the system store.
+	 * lib/tls/openssl/openssl-client.c lws_tls_client_create_vhost_context */
+	if (c->tls_ca_file[0]) {
+		info.options |= LWS_SERVER_OPTION_DISABLE_OS_CA_CERTS;
+		info.client_ssl_ca_filepath = c->tls_ca_file;
+	}
+	if (c->tls_client_cert[0]) {
+		info.client_ssl_cert_filepath = c->tls_client_cert;
+		info.client_ssl_private_key_filepath = c->tls_client_key;
+	}
+	/* TLS 1.2 at least; OpenSSL's default ciphers. */
+	info.ssl_client_options_set = SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_COMPRESSION;
+	v->vh = lws_create_vhost(ws.ctx, &info);
+	if (!v->vh) {
+		(void)snprintf(err, errlen, "TLS setup failed: check tls-ca-file, tls-client-cert and tls-client-key");
+		free(v);
+		return NULL;
+	}
+	return v;
+}
+
+/* Destroys vhosts that are no longer current and have no connection. */
+static void vhost_gc(void)
+{
+	tap_vhost_t **pp = &ws.vhosts;
+
+	if (!*pp) { return; }
+	pp = &(*pp)->next;
+	while (*pp) {
+		tap_vhost_t *v = *pp;
+
+		if (v->users) {
+			pp = &v->next;
+			continue;
+		}
+		*pp = v->next;
+		lws_vhost_destroy(v->vh);
+		free(v);
+	}
+}
+
+static void reload_service(void)
+{
+	tap_vhost_t *v;
+	char err[128] = "";
+
+	pthread_mutex_lock(&ws.reload_mutex);
+	if (ws.reload != RELOAD_ASKED) {
+		pthread_mutex_unlock(&ws.reload_mutex);
+		return;
+	}
+	pthread_mutex_unlock(&ws.reload_mutex);
+	/* reload_conf stays valid: the asking thread waits for the answer */
+	v = vhost_new(ws.reload_conf, err, sizeof(err));
+	if (v) {
+		v->next = ws.vhosts;
+		ws.vhosts = v;
+	}
+	pthread_mutex_lock(&ws.reload_mutex);
+	ws.reload = v ? RELOAD_OK : RELOAD_FAILED;
+	(void)snprintf(ws.reload_err, sizeof(ws.reload_err), "%s", err);
+	pthread_cond_broadcast(&ws.reload_cond);
+	pthread_mutex_unlock(&ws.reload_mutex);
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Connection state */
+
+static void finish(tap_t *t)
+{
+	char reason[TAP_REASON_MAX];
+	size_t left;
+	cJSON *o;
+
+	set_state(t, TAP_ST_DONE);
+	/* the media callback prunes the bug at its next frame; a hangup has closed it already */
+	atomic_store(&t->finished, 1);
+	tap_reg_retire(&tap_globals.reg, &t->node);
+	pthread_mutex_lock(&t->mutex);
+	left = tap_buffer_count(t->ring);
+	(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "stopped");
+	pthread_mutex_unlock(&t->mutex);
+	/* audio that never left counts as dropped */
+	TAP_COUNT(t, drain_dropped, left);
+	if (!t->stopped_fired) {
+		t->stopped_fired = 1;
+		o = obj_reason(reason);
+		if (o) {
+			cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
+			cJSON_AddNumberToObject(o, "frames_dropped", (double)frames_dropped(t));
+		}
+		fire_obj(t, "stopped", o);
+		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_INFO, "audio_tap %s stopped: %s\n",
+						  t->node.name, reason);
+	}
+	if (!t->conn_released) {
+		t->conn_released = 1;
+		tap_reg_release(&t->node, TAP_HOLD_CONN);
+	}
+}
+
+static int stop_requested(tap_t *t)
+{
+	int stop;
+
+	pthread_mutex_lock(&t->mutex);
+	stop = t->stop_requested;
+	pthread_mutex_unlock(&t->mutex);
+	/* the bug is gone: the call is over, never connect again */
+	return stop || (atomic_load(&t->node.released) & TAP_HOLD_BUG);
+}
+
+static void connect_now(tap_t *t, uint64_t now)
+{
+	struct lws_client_connect_info i;
+	uint64_t at = tap_window_admit(&t->window, now, TAP_CONNECTS_PER_MIN);
+	struct lws *wsi;
+
+	if (at > now) {
+		t->next_connect_ms = at;
+		set_state(t, TAP_ST_BACKOFF);
+		return;
+	}
+	memset(&i, 0, sizeof(i));
+	i.context = ws.ctx;
+	i.vhost = ws.vhosts->vh;
+	i.address = t->url.host;
+	i.port = t->url.port;
+	i.path = t->url.path;
+	i.host = t->authority;
+	/* Never a flag that skips certificate or hostname checks. A redirect could take the bearer token to
+	 * another host, so it is a failure instead. */
+	i.ssl_connection = (t->tls ? LCCSCF_USE_SSL : 0) | LCCSCF_HTTP_NO_FOLLOW_REDIRECT;
+	i.protocol = t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1";
+	i.local_protocol_name = TAP_PROTOCOL;
+	i.retry_and_idle_policy = &no_validity;
+	i.opaque_user_data = t;
+	t->vh = ws.vhosts;
+	t->vh->users++;
+	t->conn_live = 1;
+	t->filter_error[0] = '\0';
+	t->filter_refused = 0;
+	t->need_start = t->need_announce = t->ping_due = t->stop_sent = t->close_due = 0;
+	t->deadline_ms = now + (uint64_t)t->connect_timeout_ms;
+	set_state(t, TAP_ST_CONNECTING);
+	wsi = lws_client_connect_via_info(&i);
+	/* A failure can be reported from inside the call; the returned pointer then means nothing. */
+	if (!t->conn_live) { return; }
+	if (wsi) {
+		t->wsi = wsi;
+		return;
+	}
+	/* lib/core-net/client/connect.c: NULL without a callback when no wsi could be made */
+	conn_end(t, NULL, "connect failed");
+}
+
+static void begin_drain(tap_t *t, uint64_t now)
+{
+	set_state(t, TAP_ST_DRAINING);
+	t->deadline_ms = now + TAP_DRAIN_MS;
+	/* the receiver asked to stop: no more audio */
+	t->drained = t->server_stopped ? TAP_DRAIN_FRAMES : 0;
+	want_write(t);
+}
+
+/* The end of a connection, reported once whichever callback comes first. */
+static void conn_end(tap_t *t, struct lws *wsi, const char *why)
+{
+	tap_fail_t cls = tap_fail_class(why);
+	int was_open =
+		t->established_once && (t->state == TAP_ST_OPEN || t->state == TAP_ST_DRAINING || t->state == TAP_ST_CLOSING);
+	char reason[TAP_ERROR_MAX];
+	uint32_t delay;
+	cJSON *o;
+
+	if (!t->conn_live) { return; }
+	t->conn_live = 0;
+	if (wsi) { lws_set_opaque_user_data(wsi, NULL); }
+	t->wsi = NULL;
+	if (t->vh) {
+		t->vh->users--;
+		t->vh = NULL;
+	}
+	if (t->filter_error[0]) {
+		(void)snprintf(reason, sizeof(reason), "%s", t->filter_error);
+		cls = t->filter_refused ? TAP_FAIL_REFUSED : TAP_FAIL_NETWORK;
+	} else {
+		(void)snprintf(reason, sizeof(reason), "%s", why);
+	}
+	if (t->stop_sent || t->server_stopped || stop_requested(t)) {
+		finish(t);
+		return;
+	}
+	set_error(t, reason);
+	t->failures++;
+	if (was_open) {
+		fire_obj(t, "disconnect", obj_reason(reason));
+		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
+						  "audio_tap %s disconnected from %s: %s\n", t->node.name, t->url_redacted, reason);
+	} else {
+		atomic_fetch_add(&tap_globals.connect_failures, 1);
+		/* TLS and refused handshakes: logged once per tap, as they will not change on their own */
+		if (cls == TAP_FAIL_REFUSED ? !t->refused_logged : !t->network_logged) {
+			switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
+							  "audio_tap %s cannot connect to %s: %s\n", t->node.name, t->url_redacted, reason);
+			if (cls == TAP_FAIL_REFUSED) {
+				t->refused_logged = 1;
+			} else {
+				t->network_logged = 1;
+			}
+		}
+	}
+	delay = tap_backoff_ms(t->failures, cls, (uint32_t)t->reconnect_min_ms, (uint32_t)t->reconnect_max_ms,
+						   tap_rand(&t->rnd));
+	if (!was_open) {
+		o = obj_reason(reason);
+		if (o) { cJSON_AddNumberToObject(o, "retry_ms", delay); }
+		fire_obj(t, "connect_failed", o);
+	}
+	t->next_connect_ms = now_ms() + delay;
+	set_state(t, TAP_ST_BACKOFF);
+}
+
+static void established(tap_t *t, struct lws *wsi)
+{
+	uint64_t now = now_ms();
+	int reconnect = t->established_once, announce;
+	size_t i, kept = 0;
+	cJSON *o;
+
+	t->wsi = wsi;
+	t->established_once = 1;
+	t->failures = 0;
+	t->network_logged = t->refused_logged = 0;
+	t->last_pong_ms = now;
+	t->next_ping_ms = now + (uint64_t)t->ping_interval_ms;
+	t->drained = 0;
+	set_state(t, TAP_ST_OPEN);
+	pthread_mutex_lock(&t->mutex);
+	/* After a start that reached a receiver, what is missing lies before the oldest queued frame. */
+	if (t->start_written) { tap_buffer_mark_gap(t->ring); }
+	/* Queued pause and resume events are replaced by the latest one, sent right after start. */
+	for (i = 0; i < t->ev_count; i++) {
+		tap_ev_t ev = t->events[(t->ev_head + i) % TAP_EVENTS_MAX];
+
+		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
+			t->events[(t->ev_head + kept) % TAP_EVENTS_MAX] = ev;
+			kept++;
+		}
+	}
+	t->ev_count = kept;
+	announce = t->ever_paused;
+	t->last_error[0] = '\0';
+	pthread_mutex_unlock(&t->mutex);
+	t->need_start = 1;
+	t->need_announce = announce && t->opt.subprotocol == TAP_SUB_V1;
+	o = cJSON_CreateObject();
+	if (o) {
+		cJSON_AddStringToObject(o, "url", t->url_redacted);
+		cJSON_AddStringToObject(o, "subprotocol",
+								t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1");
+	}
+	if (reconnect) {
+		TAP_COUNT(t, reconnects, 1);
+		fire_obj(t, "reconnect", o);
+	} else {
+		fire_obj(t, "connect", o);
+	}
+	lws_callback_on_writable(wsi);
+}
+
+/* The server must select the offered subprotocol. libwebsockets accepts a handshake that selects none
+ * and keeps the pre-bound protocol: lib/roles/ws/client-ws.c lws_client_ws_upgrade, the
+ * WSI_TOKEN_PROTOCOL check. The header table is still attached here (it is detached after this
+ * callback). */
+static int filter(tap_t *t, struct lws *wsi)
+{
+	const char *want = t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1";
+	char got[64];
+	int n = lws_hdr_copy(wsi, got, sizeof(got), WSI_TOKEN_PROTOCOL);
+
+	if (n <= 0 || strcmp(got, want) != 0) {
+		(void)snprintf(t->filter_error, sizeof(t->filter_error), "server did not select subprotocol %s", want);
+		t->filter_refused = 1;
+		return -1;
+	}
+	return 0;
+}
+
+static int append_headers(tap_t *t, struct lws *wsi, unsigned char **p, size_t len)
+{
+	unsigned char *end = *p + len;
+	char auth[TAP_BEARER_MAX + 8];
+	size_t i;
+	int rc = 0;
+
+	if (t->opt.bearer[0]) {
+		int n = snprintf(auth, sizeof(auth), "Bearer %s", t->opt.bearer);
+
+		rc = lws_add_http_header_by_name(wsi, (const unsigned char *)"authorization:", (const unsigned char *)auth, n,
+										 p, end);
+		explicit_bzero(auth, sizeof(auth));
+	}
+	for (i = 0; !rc && i < t->opt.header_count; i++) {
+		char name[TAP_HNAME_MAX + 2];
+
+		(void)snprintf(name, sizeof(name), "%s:", t->opt.headers[i].name);
+		rc = lws_add_http_header_by_name(wsi, (const unsigned char *)name,
+										 (const unsigned char *)t->opt.headers[i].value,
+										 (int)strlen(t->opt.headers[i].value), p, end);
+	}
+	if (rc) {
+		(void)snprintf(t->filter_error, sizeof(t->filter_error), "handshake headers too large");
+		t->filter_refused = 1;
+	}
+	return rc ? -1 : 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Writing */
+
+static int write_buf(tap_t *t, unsigned char *buf, size_t n, enum lws_write_protocol type)
+{
+	if (lws_write(t->wsi, buf, n, type) < (int)n) {
+		(void)snprintf(t->filter_error, sizeof(t->filter_error), "write failed");
+		return -1;
+	}
+	return 0;
+}
+
+static int write_text(tap_t *t, char *json)
+{
+	size_t n = json ? strlen(json) : 0;
+	int rc;
+
+	if (!json || n > SCRATCH - LWS_PRE) {
+		switch_safe_free(json);
+		(void)snprintf(t->filter_error, sizeof(t->filter_error), "message could not be built");
+		return -1;
+	}
+	memcpy(ws.scratch + LWS_PRE, json, n);
+	free(json);
+	rc = write_buf(t, ws.scratch + LWS_PRE, n, LWS_WRITE_TEXT);
+	if (!rc) { TAP_COUNT(t, bytes_sent, n); }
+	return rc;
+}
+
+static char *build_start(tap_t *t)
+{
+	tap_start_t s;
+
+	if (t->opt.subprotocol == TAP_SUB_DRACHTIO) { return strdup(t->opt.metadata_json); }
+	memset(&s, 0, sizeof(s));
+	s.tap = t->opt.name;
+	s.call_uuid = t->node.uuid;
+	s.sip_call_id = t->sip_call_id;
+	s.caller = t->caller;
+	s.callee = t->callee;
+	s.started_at = t->started_at;
+	s.metadata_json = t->opt.metadata_json;
+	s.layout[0] = t->layout[0];
+	s.layout[1] = t->layout[1];
+	s.rate = t->opt.rate;
+	s.channels = t->channels;
+	s.resumed = t->start_written;
+	s.last_seq = t->start_written ? t->last_seq_sent : -1;
+	return tap_msg_start(&s);
+}
+
+static char *build_event(const tap_ev_t *ev)
+{
+	static const char *const names[] = {"pause", "resume", "dtmf", "hold", "unhold"}; /* static ok: constant */
+	char extra[64];
+
+	if (ev->kind == TAP_EV_DTMF) {
+		(void)snprintf(extra, sizeof(extra), "{\"digit\":\"%c\",\"duration_ms\":%u}", ev->digit, ev->duration_ms);
+		return tap_msg_event(names[ev->kind], ev->ts_ms, extra);
+	}
+	return tap_msg_event(names[ev->kind], ev->ts_ms, NULL);
+}
+
+static int on_writeable(tap_t *t)
+{
+	const int v1 = t->opt.subprotocol == TAP_SUB_V1;
+	unsigned char *pcm = ws.scratch + LWS_PRE + TAP_HDR_LEN;
+	int have_ev = 0, have_frame = 0, more;
+	uint32_t seq = 0;
+	uint64_t ts = 0;
+	uint8_t flags = 0;
+	tap_ev_t ev;
+
+	if (t->close_due) {
+		/* stop is out: close with 1000 */
+		lws_close_reason(t->wsi, LWS_CLOSE_STATUS_NORMAL, NULL, 0);
+		return -1;
+	}
+	if (t->need_start) {
+		t->need_start = 0;
+		if (write_text(t, build_start(t))) { return -1; }
+		t->start_written = 1;
+		goto next;
+	}
+	if (t->ping_due) {
+		t->ping_due = 0;
+		t->ping_sent_us = (uint64_t)switch_micro_time_now();
+		if (write_buf(t, ws.scratch + LWS_PRE, 0, LWS_WRITE_PING)) { return -1; }
+		goto next;
+	}
+	if (t->need_announce) {
+		t->need_announce = 0;
+		pthread_mutex_lock(&t->mutex);
+		ev = t->latest_pr;
+		pthread_mutex_unlock(&t->mutex);
+		if (write_text(t, build_event(&ev))) { return -1; }
+		goto next;
+	}
+	/* One critical section decides between an event and a frame, so a resume event queued before the
+	 * first frame after it is always sent first. */
+	pthread_mutex_lock(&t->mutex);
+	if (t->ev_count) {
+		ev = t->events[t->ev_head];
+		t->ev_head = (t->ev_head + 1) % TAP_EVENTS_MAX;
+		t->ev_count--;
+		have_ev = v1;
+	} else if (t->state != TAP_ST_DRAINING || t->drained < TAP_DRAIN_FRAMES) {
+		have_frame = tap_buffer_pop(t->ring, pcm, &seq, &ts, &flags);
+	}
+	pthread_mutex_unlock(&t->mutex);
+	if (have_ev) {
+		if (write_text(t, build_event(&ev))) { return -1; }
+	} else if (have_frame) {
+		unsigned char *buf = pcm;
+		size_t n = t->frame_bytes;
+
+		if (v1) {
+			tap_hdr_t h = {TAP_PROTO_VERSION, flags, seq, ts};
+
+			buf -= TAP_HDR_LEN;
+			n += TAP_HDR_LEN;
+			tap_hdr_encode(buf, &h);
+		}
+		/* lws_write needs LWS_PRE bytes of headroom before buf: both starts leave at least that. */
+		if (write_buf(t, buf, n, LWS_WRITE_BINARY)) { return -1; }
+		t->last_seq_sent = seq;
+		TAP_COUNT(t, frames_sent, 1);
+		TAP_COUNT(t, bytes_sent, n);
+		if (t->state == TAP_ST_DRAINING) { t->drained++; }
+	} else if (t->state == TAP_ST_DRAINING && !t->stop_sent) {
+		char reason[TAP_REASON_MAX];
+
+		pthread_mutex_lock(&t->mutex);
+		(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "api");
+		pthread_mutex_unlock(&t->mutex);
+		t->stop_sent = 1;
+		t->close_due = 1;
+		t->deadline_ms = now_ms() + TAP_CLOSE_MS;
+		set_state(t, TAP_ST_CLOSING);
+		/* frames_dropped includes what the drain could not send */
+		if (v1) {
+			uint64_t dropped;
+
+			pthread_mutex_lock(&t->mutex);
+			dropped = tap_buffer_dropped(t->ring) + tap_buffer_count(t->ring);
+			pthread_mutex_unlock(&t->mutex);
+			dropped += atomic_load(&t->drain_dropped);
+			if (write_text(t, tap_msg_stop(reason, atomic_load(&t->frames_sent), dropped))) { return -1; }
+		}
+	}
+next:
+	pthread_mutex_lock(&t->mutex);
+	more = t->ev_count || tap_buffer_count(t->ring);
+	pthread_mutex_unlock(&t->mutex);
+	if (more || t->need_start || t->need_announce || t->ping_due || t->close_due ||
+		(t->state == TAP_ST_DRAINING && !t->stop_sent)) {
+		lws_callback_on_writable(t->wsi);
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Reading */
+
+static void on_server_text(tap_t *t, const char *msg, size_t len)
+{
+	char reason[TAP_REASON_MAX];
+
+	switch (tap_srv_parse(msg, len, t->max_message_bytes, reason, sizeof(reason))) {
+	case TAP_SRV_STOP:
+		if (t->stop_sent || t->server_stopped) { break; }
+		t->server_stopped = 1;
+		atomic_fetch_add(&tap_globals.server_stops, 1);
+		pthread_mutex_lock(&t->mutex);
+		t->stop_requested = 1;
+		/* the receiver expects its own stop answered with "server" */
+		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "server");
+		pthread_mutex_unlock(&t->mutex);
+		/* a stopped tap no longer blocks a new one of the same name */
+		tap_reg_retire(&tap_globals.reg, &t->node);
+		atomic_store(&t->finished, 1);
+		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_INFO,
+						  "audio_tap %s: receiver sent stop (%s)\n", t->node.name, reason[0] ? reason : "no reason");
+		begin_drain(t, now_ms());
+		break;
+	case TAP_SRV_OTHER:
+		TAP_COUNT(t, server_messages, 1);
+		/* validated JSON, passed on whole for ESL listeners; never acted on */
+		tap_fire(t, "server_message", msg);
+		break;
+	case TAP_SRV_INVALID:
+	default:
+		TAP_COUNT(t, invalid_server_messages, 1);
+		break;
+	}
+}
+
+static void on_receive(tap_t *t, struct lws *wsi, const void *in, size_t len)
+{
+	if (lws_frame_is_binary(wsi)) {
+		/* v1 is listen only. Counted, logged once, never acted on. */
+		if (lws_is_final_fragment(wsi)) { TAP_COUNT(t, binary_rejected, 1); }
+		if (!t->binary_logged) {
+			t->binary_logged = 1;
+			switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
+							  "audio_tap %s: receiver sent binary data, ignored\n", t->node.name);
+		}
+		return;
+	}
+	switch (tap_rx_add(&t->rx, in, len, lws_is_final_fragment(wsi))) {
+	case TAP_RX_DONE:
+		on_server_text(t, t->rx.buf, t->rx.len);
+		break;
+	case TAP_RX_TOO_BIG:
+	case TAP_RX_NOMEM:
+		TAP_COUNT(t, invalid_server_messages, 1);
+		break;
+	default:
+		break;
+	}
+}
+
+static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len)
+{
+	tap_t *t;
+
+	if (reason == LWS_CALLBACK_EVENT_WAIT_CANCELLED) {
+		/* broadcast once per vhost and protocol: the work below is safe to repeat */
+		service_pass();
+		return 0;
+	}
+	t = wsi ? lws_get_opaque_user_data(wsi) : NULL;
+	if (!t) { return 0; }
+	switch (reason) {
+	case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER:
+		return append_headers(t, wsi, in, len);
+	case LWS_CALLBACK_CLIENT_FILTER_PRE_ESTABLISH:
+		return filter(t, wsi);
+	case LWS_CALLBACK_CLIENT_ESTABLISHED:
+		established(t, wsi);
+		return 0;
+	case LWS_CALLBACK_CLIENT_WRITEABLE:
+		return t->wsi == wsi ? on_writeable(t) : 0;
+	case LWS_CALLBACK_CLIENT_RECEIVE:
+		on_receive(t, wsi, in, len);
+		return 0;
+	case LWS_CALLBACK_CLIENT_RECEIVE_PONG:
+		if (t->ping_sent_us) {
+			pthread_mutex_lock(&t->mutex);
+			t->rtt_ms = (int64_t)(((uint64_t)switch_micro_time_now() - t->ping_sent_us) / 1000);
+			pthread_mutex_unlock(&t->mutex);
+		}
+		t->last_pong_ms = now_ms();
+		return 0;
+	case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
+		if (len >= 2 && !t->filter_error[0]) {
+			const unsigned char *c = in;
+
+			(void)snprintf(t->filter_error, sizeof(t->filter_error), "receiver closed with %u", (c[0] << 8) | c[1]);
+		}
+		return 0;
+	case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
+		char why[TAP_ERROR_MAX];
+
+		/* in is the error text, len its length (lib/core-net/close.c lws_inform_client_conn_fail) */
+		(void)snprintf(why, sizeof(why), "%.*s", in ? (int)(len < sizeof(why) ? len : sizeof(why) - 1) : 0,
+					   in ? (const char *)in : "");
+		conn_end(t, wsi, why[0] ? why : "connection error");
+		return 0;
+	}
+	case LWS_CALLBACK_CLIENT_CLOSED:
+	case LWS_CALLBACK_WSI_DESTROY:
+		conn_end(t, wsi, "connection closed");
+		return 0;
+	default:
+		return 0;
+	}
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Service thread */
+
+/* One look at a tap: start it, time it out, ping it, stop it or free it. */
+static void step(tap_t *t, uint64_t now)
+{
+	int stop = stop_requested(t), more;
+	uint64_t dropped;
+
+	switch (t->state) {
+	case TAP_ST_NEW:
+	case TAP_ST_BACKOFF:
+		if (stop) {
+			finish(t);
+		} else if (t->state == TAP_ST_NEW || now >= t->next_connect_ms) {
+			connect_now(t, now);
+		}
+		break;
+	case TAP_ST_CONNECTING:
+		if (stop) {
+			kill_conn(t);
+		} else if (now >= t->deadline_ms && !t->filter_error[0]) {
+			(void)snprintf(t->filter_error, sizeof(t->filter_error), "connect timeout");
+			kill_conn(t);
+		}
+		break;
+	case TAP_ST_OPEN:
+		if (stop) {
+			begin_drain(t, now);
+			break;
+		}
+		if (now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
+			if (!t->filter_error[0]) {
+				(void)snprintf(t->filter_error, sizeof(t->filter_error), "ping timeout");
+				atomic_fetch_add(&tap_globals.ping_timeouts, 1);
+				kill_conn(t);
+			}
+			break;
+		}
+		if (now >= t->next_ping_ms) {
+			t->ping_due = 1;
+			t->next_ping_ms = now + (uint64_t)t->ping_interval_ms;
+		}
+		pthread_mutex_lock(&t->mutex);
+		more = t->ev_count || tap_buffer_count(t->ring);
+		pthread_mutex_unlock(&t->mutex);
+		if (more || t->ping_due) { want_write(t); }
+		break;
+	case TAP_ST_DRAINING:
+		/* a receiver too slow to take the drain still gets its stop */
+		if (now >= t->deadline_ms) { t->drained = TAP_DRAIN_FRAMES; }
+		want_write(t);
+		break;
+	case TAP_ST_CLOSING:
+		if (now >= t->deadline_ms) { kill_conn(t); }
+		break;
+	case TAP_ST_DONE:
+	default:
+		break;
+	}
+
+	/* overrun: at most once per second per tap, from here and never from the media thread */
+	dropped = frames_dropped(t);
+	if (dropped > t->overrun_reported && now - t->last_overrun_ms >= 1000) {
+		cJSON *o = cJSON_CreateObject();
+
+		if (o) {
+			cJSON_AddNumberToObject(o, "frames_dropped", (double)dropped);
+			cJSON_AddNumberToObject(o, "new", (double)(dropped - t->overrun_reported));
+		}
+		t->overrun_reported = dropped;
+		t->last_overrun_ms = now;
+		fire_obj(t, "overrun", o);
+	}
+}
+
+static void wakes(uint64_t now)
+{
+	tap_node_t *n = tap_reg_take_wakes(&tap_globals.reg);
+
+	while (n) {
+		tap_node_t *next = n->wake_next;
+
+		tap_reg_woken(n);
+		step((tap_t *)n, now);
+		n = next;
+	}
+}
+
+static void service_pass(void)
+{
+	reload_service();
+	wakes(now_ms());
+}
+
+/* A read lock on the module while taps exist: `unload` without -f then fails with "Module in use"
+ * (src/switch_loadable_module.c do_shutdown, fail_if_busy). Taken and dropped on this thread only. */
+static void module_lock(size_t taps)
+{
+	switch_thread_rwlock_t *rw = tap_globals.module ? tap_globals.module->rwlock : NULL;
+
+	if (!rw) { return; }
+	if (taps && !ws.module_locked && switch_thread_rwlock_tryrdlock(rw) == SWITCH_STATUS_SUCCESS) {
+		ws.module_locked = 1;
+	} else if (!taps && ws.module_locked) {
+		switch_thread_rwlock_unlock(rw);
+		ws.module_locked = 0;
+	}
+}
+
+static void tick(lws_sorted_usec_list_t *sul)
+{
+	uint64_t now = now_ms();
+	size_t count, i;
+
+	service_pass();
+	count = tap_reg_snapshot(&tap_globals.reg, ws.snap, TAP_MAX_TAPS_LIMIT);
+	for (i = 0; i < count; i++) {
+		tap_t *t = (tap_t *)ws.snap[i];
+
+		step(t, now);
+		if (t->state == TAP_ST_DONE && tap_reg_unlink_if_done(&tap_globals.reg, &t->node)) { tap_discard(t); }
+	}
+	vhost_gc();
+	module_lock(tap_reg_count(&tap_globals.reg));
+	if (atomic_load(&ws.running)) { lws_sul_schedule(ws.ctx, 0, &ws.tick, tick, TICK_US); }
+}
+
+static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
+{
+	lws_sul_schedule(ws.ctx, 0, &ws.tick, tick, TICK_US);
+	while (atomic_load(&ws.running)) {
+		if (lws_service(ws.ctx, 0) < 0) { break; }
+	}
+	lws_sul_cancel(&ws.tick);
+	module_lock(0);
+	return NULL;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Other threads */
+
+void tap_ws_poke(void)
+{
+	/* NULL until started and after stop; the media and API paths that call this end before stop */
+	if (atomic_load(&ws.running)) { lws_cancel_service(ws.ctx); }
+}
+
+void tap_ws_wake(tap_t *t)
+{
+	if (tap_reg_wake(&tap_globals.reg, &t->node)) { tap_ws_poke(); }
+}
+
+switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
+{
+	struct timespec until;
+	int64_t ns;
+	reload_t r;
+
+	if (!atomic_load(&ws.running)) {
+		(void)snprintf(err, errlen, "not running");
+		return SWITCH_STATUS_FALSE;
+	}
+	clock_gettime(CLOCK_REALTIME, &until);
+	ns = (int64_t)until.tv_nsec + (int64_t)RELOAD_WAIT_US * 1000;
+	until.tv_sec += (time_t)(ns / 1000000000);
+	until.tv_nsec = (long)(ns % 1000000000);
+	pthread_mutex_lock(&ws.reload_mutex);
+	/* one reload at a time */
+	while (ws.reload == RELOAD_ASKED) {
+		if (pthread_cond_timedwait(&ws.reload_cond, &ws.reload_mutex, &until)) { break; }
+	}
+	if (ws.reload == RELOAD_ASKED) {
+		pthread_mutex_unlock(&ws.reload_mutex);
+		(void)snprintf(err, errlen, "another reload is running");
+		return SWITCH_STATUS_FALSE;
+	}
+	ws.reload_conf = conf;
+	ws.reload = RELOAD_ASKED;
+	lws_cancel_service(ws.ctx);
+	while (ws.reload == RELOAD_ASKED) {
+		if (pthread_cond_timedwait(&ws.reload_cond, &ws.reload_mutex, &until)) { break; }
+	}
+	r = ws.reload;
+	if (r == RELOAD_ASKED) {
+		(void)snprintf(err, errlen, "the service thread did not answer in time");
+	} else {
+		(void)snprintf(err, errlen, "%s", ws.reload_err);
+		ws.reload = RELOAD_IDLE;
+	}
+	pthread_mutex_unlock(&ws.reload_mutex);
+	return r == RELOAD_OK ? SWITCH_STATUS_SUCCESS : r == RELOAD_ASKED ? SWITCH_STATUS_TIMEOUT : SWITCH_STATUS_FALSE;
+}
+
+switch_status_t tap_ws_start(const tap_conf_t *conf)
+{
+	struct lws_context_creation_info info;
+	switch_threadattr_t *attr = NULL;
+	char err[128] = "";
+
+	memset(&ws, 0, sizeof(ws));
+	if (pthread_mutex_init(&ws.reload_mutex, NULL) || pthread_cond_init(&ws.reload_cond, NULL)) {
+		return SWITCH_STATUS_FALSE;
+	}
+	/* process wide, like every lws setting of this kind */
+	lws_set_log_level(LLL_ERR | LLL_WARN, lws_log);
+	memset(&info, 0, sizeof(info));
+	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS | LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+	info.port = CONTEXT_PORT_NO_LISTEN;
+	info.count_threads = 1;
+	info.pt_serv_buf_size = SERV_BUF;
+	ws.ctx = lws_create_context(&info);
+	if (!ws.ctx) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "audio_tap: cannot create the lws context\n");
+		return SWITCH_STATUS_FALSE;
+	}
+	ws.vhosts = vhost_new(conf, err, sizeof(err));
+	if (!ws.vhosts) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "audio_tap: %s\n", err);
+		lws_context_destroy(ws.ctx);
+		ws.ctx = NULL;
+		return SWITCH_STATUS_FALSE;
+	}
+	atomic_store(&ws.running, 1);
+	switch_threadattr_create(&attr, tap_globals.pool);
+	switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+	if (switch_thread_create(&ws.thread, attr, service_run, NULL, tap_globals.pool) != SWITCH_STATUS_SUCCESS) {
+		atomic_store(&ws.running, 0);
+		lws_context_destroy(ws.ctx);
+		ws.ctx = NULL;
+		return SWITCH_STATUS_FALSE;
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
+void tap_ws_stop(void)
+{
+	switch_status_t st;
+	size_t count, i;
+
+	if (!ws.ctx) { return; }
+	if (ws.thread) {
+		atomic_store(&ws.running, 0);
+		lws_cancel_service(ws.ctx);
+		switch_thread_join(&st, ws.thread);
+		ws.thread = NULL;
+	}
+	/* Closes what is still open. Its callbacks run here: conn_end marks those taps finished. */
+	lws_context_destroy(ws.ctx);
+	ws.ctx = NULL;
+	count = tap_reg_snapshot(&tap_globals.reg, ws.snap, TAP_MAX_TAPS_LIMIT);
+	for (i = 0; i < count; i++) {
+		tap_t *t = (tap_t *)ws.snap[i];
+
+		if (t->state != TAP_ST_DONE) { finish(t); }
+		if (tap_reg_unlink_if_done(&tap_globals.reg, &t->node)) { tap_discard(t); }
+	}
+	while (ws.vhosts) {
+		tap_vhost_t *v = ws.vhosts;
+
+		ws.vhosts = v->next;
+		free(v); /* the context destroyed its vhosts */
+	}
+	pthread_cond_destroy(&ws.reload_cond);
+	pthread_mutex_destroy(&ws.reload_mutex);
+}
+
+/* For Emacs:
+ * Local Variables:
+ * mode:c
+ * indent-tabs-mode:t
+ * tab-width:4
+ * c-basic-offset:4
+ * End:
+ * For VIM:
+ * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
+ */

@@ -1,0 +1,763 @@
+"""Integration test: mod_audio_tap in FreeSWITCH against test/receiver.py.
+
+Runs inside a container that shares the network namespace of a FreeSWITCH container (see mk/module.mk,
+`make integration`). Calls are loopback pairs: the tapped leg reads a 440 Hz tone (caller, left) and
+plays a 1000 Hz tone (agent, right). Every receiver run must end with zero protocol violations.
+"""
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid as uuidlib
+import wave
+from pathlib import Path
+
+import pytest
+
+import esl
+
+HERE = Path(__file__).resolve().parent
+RECEIVER = HERE.parent / "receiver.py"
+ODD = HERE / "odd_server.py"
+IT = Path("/it")
+PKI = IT / "pki"
+CONF = IT / "conf" / "autoload_configs" / "audio_tap.conf.xml"
+OUT = IT / "out"
+CALL_SECONDS = float(os.environ.get("IT_CALL_SECONDS", "30"))
+BASE = {"tls-ca-file": str(PKI / "ca.crt"), "ping-interval-s": "1", "ping-timeout-s": "3",
+        "reconnect-min-ms": "100", "reconnect-max-ms": "1000"}
+TOKEN = "it-token-7f3a9c0e5b"
+
+
+# --- helpers ---------------------------------------------------------------------------------------
+
+def wait_for(pred, timeout=15, step=0.1, what="condition"):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = pred()
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        time.sleep(step)
+
+
+class Proc:
+    """A server subprocess that prints 'LISTENING ... <port>' on stderr and JSON on stdout at SIGTERM."""
+
+    def __init__(self, argv):
+        self.p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.lines = []
+        self.cond = threading.Condition()
+        self.port = None
+        threading.Thread(target=self._read, daemon=True).start()
+        line = self.wait_line(r"^LISTENING")
+        self.port = int(line.split()[-1])
+
+    def _read(self):
+        for line in self.p.stderr:
+            with self.cond:
+                self.lines.append(line)
+                self.cond.notify_all()
+
+    def wait_line(self, pattern, timeout=20):
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                for line in self.lines:
+                    if re.search(pattern, line):
+                        return line
+                left = deadline - time.monotonic()
+                if left <= 0 or self.p.poll() is not None:
+                    raise AssertionError(f"no line {pattern!r}; stderr: {''.join(self.lines)[-2000:]}")
+                self.cond.wait(min(left, 0.5))
+
+    def stop(self):
+        self.p.send_signal(signal.SIGTERM)
+        out, _ = self.p.communicate(timeout=30)
+        return json.loads(out.strip().splitlines()[-1])
+
+    def kill(self):
+        self.p.kill()
+        self.p.wait(timeout=10)
+
+
+def receiver(name, *args, port=0):
+    out = OUT / name
+    out.mkdir(parents=True, exist_ok=True)
+    return Proc([sys.executable, "-B", str(RECEIVER), "--port", str(port), "--out", str(out),
+                 "--cert", str(PKI / "server.crt"), "--key", str(PKI / "server.key"), *args])
+
+
+def odd(mode, *args):
+    return Proc([sys.executable, "-B", str(ODD), "--mode", mode, "--cert", str(PKI / "server.crt"),
+                 "--key", str(PKI / "server.key"), *args])
+
+
+def wss(port, path="/tap"):
+    return f"wss://localhost:{port}{path}"
+
+
+def configure(fs, **params):
+    values = dict(BASE)
+    for key, value in params.items():
+        key = key.replace("_", "-")
+        if value is None:
+            values.pop(key, None)
+        else:
+            values[key] = str(value)
+    lines = "\n".join(f'    <param name="{k}" value="{v}"/>' for k, v in values.items())
+    CONF.write_text(f'<configuration name="audio_tap.conf" description="Audio Tap">\n  <settings>\n{lines}\n'
+                    f"  </settings>\n</configuration>\n")
+    assert fs.api("reloadxml").startswith("+OK")
+    return fs.api("audio_tap reload")
+
+
+AGENT_TONE = OUT / "tone1000.wav"
+
+
+def write_tone(path, freq, seconds, rate=8000):
+    """A continuous tone file. tone_stream played on the originating leg has gaps of its own."""
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(int(8000 * math.sin(2 * math.pi * freq * i / rate)).to_bytes(2, "little", signed=True)
+                               for i in range(rate * seconds)))
+
+
+def call(fs):
+    uuid = str(uuidlib.uuid4())
+    reply = fs.api(f"originate {{origination_uuid={uuid},origination_caller_id_number=1001,"
+                   f"sip_call_id=it-{uuid[:8]}}}loopback/tone440/it &endless_playback({AGENT_TONE})")
+    assert reply.startswith("+OK"), reply
+    return uuid
+
+
+def other_leg(fs, uuid):
+    return fs.api(f"uuid_getvar {uuid} other_loopback_leg_uuid")
+
+
+def start(fs, uuid, url, opts=None):
+    return fs.api(f"audio_tap {uuid} start {url}" + (f" {json.dumps(opts)}" if opts is not None else ""))
+
+
+def status(fs, uuid, name=None):
+    reply = fs.api(f"audio_tap {uuid} status" + (f" {name}" if name else ""))
+    return json.loads(reply) if reply.startswith("{") else reply
+
+
+def stats(fs):
+    return json.loads(fs.api("audio_tap stats"))
+
+
+def hangup(fs, uuid):
+    fs.api(f"uuid_kill {uuid}")
+
+
+def exists(fs, uuid):
+    return fs.api(f"uuid_exists {uuid}") == "true"
+
+
+def no_taps(fs, timeout=15):
+    wait_for(lambda: stats(fs)["active_taps"] == 0, timeout, what="all taps freed")
+
+
+def clean(summary):
+    """The receiver's verdict, with the violations shown on failure."""
+    bad = [v for c in summary["connections"] for v in c["violations"]]
+    assert summary["violations_total"] == 0, bad
+    return summary["connections"]
+
+
+def channels(path):
+    with wave.open(str(path)) as w:
+        rate, n, data = w.getframerate(), w.getnchannels(), w.readframes(w.getnframes())
+    samples = memoryview(data).cast("h")
+    return rate, [samples[i::n] for i in range(n)]
+
+
+def power(samples, rate, freq):
+    """Goertzel power at freq."""
+    k = 2 * math.cos(2 * math.pi * freq / rate)
+    s1 = s2 = 0.0
+    for x in samples:
+        s1, s2 = x + k * s1 - s2, s1
+    return s1 * s1 + s2 * s2 - k * s1 * s2
+
+
+def peak(samples, rate):
+    window = samples[rate:2 * rate]  # one second, past any start-up
+    return max(range(200, 2001, 10), key=lambda f: power(window, rate, f))
+
+
+# --- fixtures --------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="session")
+def password():
+    return (IT / "esl.pw").read_text().strip()
+
+
+@pytest.fixture(scope="session")
+def fs(password):
+    write_tone(AGENT_TONE, 1000, 120)
+    conn = esl.Connection(password, timeout=120)
+    wait_for(lambda: conn.api("module_exists mod_audio_tap") == "true", 60, what="mod_audio_tap")
+    yield conn
+    conn.close()
+
+
+@pytest.fixture(scope="session")
+def ev(password, fs):
+    return esl.Listener(password)
+
+
+@pytest.fixture(autouse=True)
+def reset(fs):
+    assert configure(fs) == "+OK"
+    yield
+    fs.api("hupall normal_clearing")
+    if fs.api("module_exists mod_audio_tap") != "true":
+        fs.api("load mod_audio_tap")
+    configure(fs)
+    no_taps(fs)
+
+
+# --- functional checks -----------------------------------------------------------------------
+
+def test_version_and_usage(fs):
+    assert re.fullmatch(r"\d+\.\d+\.\d+", fs.api("audio_tap version"))
+    assert fs.api("audio_tap").startswith("-USAGE")
+    assert fs.api("audio_tap 00000000-0000-0000-0000-000000000000 status").startswith("-ERR")
+    assert fs.api("audio_tap 00000000-0000-0000-0000-000000000000 start wss://localhost:1/x").startswith("-ERR")
+
+
+def test_tone_call(fs, ev):
+    """30 s over wss with the test CA: length within 100 ms, nothing dropped, 440 Hz left, 1 kHz right."""
+    rx = receiver("tone")
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, wss(rx.port), {"metadata": {"case": "tone"}}) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(CALL_SECONDS)
+    st = status(fs, uuid)
+    assert st["state"] == "connected" and st["frames_dropped"] == 0 and st["last_ping_rtt_ms"] is not None
+    assert st["url"] == wss(rx.port) and st["subprotocol"] == "audio-tap.v1" and st["rate"] == 16000
+    hangup(fs, uuid)
+    ended = time.monotonic()
+    stopped = ev.wait("stopped", uuid)[0]
+    assert json.loads(stopped["_body"])["reason"] == "hangup"
+    conn, = clean(rx.stop())
+    start_msg = conn["start"]
+    # caller and callee come from the channel's caller profile, whatever the endpoint put there
+    assert start_msg["call_uuid"] == uuid and start_msg["metadata"] == {"case": "tone"}
+    assert isinstance(start_msg["caller"], str) and isinstance(start_msg["callee"], str)
+    assert start_msg["sip_call_id"] == f"it-{uuid[:8]}" and start_msg["format"]["rate"] == 16000
+    assert conn["stop"]["reason"] == "hangup" and conn["stop"]["frames_dropped"] == 0 and conn["close_code"] == 1000
+    assert conn["holes"] == 0 and conn["first_seq"] == 0
+    received = conn["audio_bytes"] / (16000 * 2 * 2)
+    assert abs(received - (ended - began)) <= 0.1, (received, ended - began)
+    rate, (left, right) = channels(conn["wav"])
+    assert abs(peak(left, rate) - 440) <= 10 and abs(peak(right, rate) - 1000) <= 10
+    no_taps(fs)
+
+
+def test_wrong_ca(fs, ev):
+    """A server certificate the configured CA did not sign: connect_failed with a TLS reason, slow retries."""
+    assert configure(fs, tls_ca_file=PKI / "wrong-ca.crt") == "+OK"
+    rx = receiver("wrong-ca")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    failed = ev.wait("connect_failed", uuid)[0]
+    reason = json.loads(failed["_body"])["reason"]
+    assert "cert" in reason or "tls" in reason, reason
+    time.sleep(3)
+    # refused handshakes wait reconnect-max-ms (here 1 s, jittered from 0.5 s): no fast retries
+    assert len(ev.matching("connect_failed", uuid)) <= 8
+    assert status(fs, uuid)["state"] in ("reconnecting", "connecting")
+    hangup(fs, uuid)
+    assert all(c["start"] is None for c in rx.stop()["connections"])
+
+
+def test_wrong_host(fs, ev):
+    """A certificate for another name, signed by the trusted CA: refused by the hostname check."""
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "wrong-host"),
+               "--cert", str(PKI / "wrong-host.crt"), "--key", str(PKI / "wrong-host.key")])
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "hostname" in reason or "cert" in reason or "tls" in reason, reason
+    hangup(fs, uuid)
+    rx.stop()
+
+
+def test_mtls(fs, ev):
+    """mTLS: accepted with the client certificate, refused without it."""
+    rx = receiver("mtls", "--client-ca", str(PKI / "ca.crt"))
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect_failed", uuid)
+    hangup(fs, uuid)
+    assert configure(fs, tls_client_cert=PKI / "client.crt", tls_client_key=PKI / "client.key") == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conns = clean(rx.stop())
+    assert [c["client_cn"] for c in conns if c["start"]] == ["client"]
+
+
+def test_key_permissions(fs):
+    """A client key other users can read is refused at reload, and the old config stays."""
+    loose = OUT / "loose.key"
+    loose.write_bytes((PKI / "client.key").read_bytes())
+    loose.chmod(0o644)
+    reply = configure(fs, tls_client_cert=PKI / "client.crt", tls_client_key=loose)
+    assert reply.startswith("-ERR") and "tls-client-key" in reply
+
+
+def test_bearer(fs, ev):
+    """Bearer: right token connects, wrong one gets 401 without fast retries; the token is never logged."""
+    token_file = OUT / "token"
+    token_file.write_text(TOKEN)
+    rx = receiver("bearer", "--token-file", str(token_file))
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"auth": {"bearer": "wrong-" + TOKEN}}) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    time.sleep(3)
+    hangup(fs, uuid)
+    rejected_during_wrong = len(ev.matching("connect_failed", uuid))
+    assert rejected_during_wrong <= 8
+    # the right token from the config
+    assert configure(fs, auth_bearer=TOKEN) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    st = json.dumps(status(fs, uuid))
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    summary = rx.stop()
+    clean(summary)
+    assert summary["rejected_401"] == rejected_during_wrong
+    assert TOKEN not in st
+    assert TOKEN not in ev.log_text()
+    assert all(TOKEN not in json.dumps(e) for e in ev.events)
+
+
+def test_reconnect_and_resume(fs, ev):
+    """Receiver killed for 3 s: the call stays up, reconnect events fire, start is resumed with last_seq,
+    and the frames lost to the 1 s buffer show as a hole in seq."""
+    assert configure(fs, buffer_seconds=1) == "+OK"
+    rx = receiver("kill-1")
+    port = rx.port
+    uuid = call(fs)
+    assert start(fs, uuid, wss(port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(2)
+    rx.kill()
+    ev.wait("disconnect", uuid)
+    time.sleep(3)
+    assert exists(fs, uuid)
+    rx2 = receiver("kill-2", "--expect-restart", port=port)
+    ev.wait("reconnect", uuid)
+    time.sleep(2)
+    st = status(fs, uuid)
+    assert st["reconnects"] == 1 and st["frames_dropped"] > 0
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx2.stop())
+    assert conn["resumed"] is True and isinstance(conn["claimed_last_seq"], int)
+    assert conn["first_seq"] > conn["claimed_last_seq"] + 1  # the hole: audio the 1 s buffer could not keep
+    assert conn["gap_flags"] >= 1 and conn["stop"]["reason"] == "hangup"
+
+
+def test_drop_resume_no_loss(fs, ev):
+    """A dropped connection with the default buffer: resumed, nothing missing after last_seq."""
+    rx = receiver("drop", "--drop-after", "50")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("reconnect", uuid)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    first, second = clean(rx.stop())
+    assert second["resumed"] is True and second["first_seq"] == second["claimed_last_seq"] + 1
+    assert second["claimed_last_seq"] >= first["last_seq"]
+
+
+def test_ping_timeout(fs, ev):
+    """No pongs: the tap reconnects after ping-timeout-s (3 s here)."""
+    rx = receiver("nopong", "--no-pong-after", "10")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    rx.wait_line("FAULT no-pong")
+    fault = time.monotonic()
+    gone = ev.wait("disconnect", uuid, timeout=15)[0]
+    assert json.loads(gone["_body"])["reason"] == "ping timeout"
+    assert 2.0 <= time.monotonic() - fault <= 6.0
+    ev.wait("reconnect", uuid)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    clean(rx.stop())
+    assert stats(fs)["ping_timeouts"] >= 1
+
+
+def test_server_stop(fs, ev):
+    """The receiver's stop ends the tap cleanly, the call goes on, and a new tap of the name can start."""
+    rx = receiver("srvstop", "--stop-after", "25")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    stopped = ev.wait("stopped", uuid)[0]
+    assert json.loads(stopped["_body"])["reason"] == "server"
+    time.sleep(1)
+    assert exists(fs, uuid)
+    assert status(fs, uuid).startswith("-ERR")
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid, count=2)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=2)
+    first, second = clean(rx.stop())
+    assert first["stop"]["reason"] == "server" and second["resumed"] is False
+
+
+def test_slow_receiver(fs, ev):
+    """A receiver 10x slower than real time: overrun events, drops counted, call audio untouched."""
+    assert configure(fs, buffer_seconds=1) == "+OK"
+    rx = receiver("slow", "--slow", "10")
+    uuid = call(fs)
+    rec = OUT / f"slow-{uuid}.wav"
+    assert fs.api(f"uuid_record {uuid} start {rec}").startswith("+OK")
+    began = time.monotonic()
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    time.sleep(8)
+    overruns = ev.matching("overrun", uuid)
+    assert overruns and len(overruns) <= 9  # at most one a second
+    assert status(fs, uuid)["frames_dropped"] > 0
+    hangup(fs, uuid)
+    ended = time.monotonic()
+    ev.wait("stopped", uuid)
+    clean(rx.stop())
+    wait_for(lambda: rec.exists() and rec.stat().st_size > 0, what="recording")
+    with wave.open(str(rec)) as w:
+        recorded = w.getnframes() / w.getframerate()
+    assert recorded >= (ended - began) - 0.5, (recorded, ended - began)
+
+
+def test_two_named_taps(fs, ev):
+    """Two named taps on one channel to two receivers get identical audio."""
+    rx_a, rx_b = receiver("two-a"), receiver("two-b")
+    uuid = call(fs)
+    rate = int(fs.api(f"uuid_getvar {uuid} read_rate") or 8000)
+    opts = {"rate": rate if rate in (8000, 16000, 24000, 48000) else 16000}
+    assert start(fs, uuid, wss(rx_a.port), {**opts, "name": "a"}) == "+OK"
+    assert start(fs, uuid, wss(rx_b.port), {**opts, "name": "b"}) == "+OK"
+    assert start(fs, uuid, wss(rx_b.port), {**opts, "name": "b"}).startswith("-ERR")
+    ev.wait("connect", uuid, tap="a")
+    ev.wait("connect", uuid, tap="b")
+    time.sleep(4)
+    assert status(fs, uuid, "a")["name"] == "a" and status(fs, uuid, "b")["name"] == "b"
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=2)
+    (a,), (b,) = clean(rx_a.stop()), clean(rx_b.stop())
+    assert a["start"]["tap"] == "a" and b["start"]["tap"] == "b"
+    pcm_a, pcm_b = (Path(c["wav"]).read_bytes()[44:] for c in (a, b))
+    frame = opts["rate"] // 50 * 4
+    window = pcm_b[50 * frame:60 * frame]
+    at = pcm_a.find(window)
+    assert at >= 0 and at % 4 == 0, "tap b's audio is not in tap a's"
+    offset = at - 50 * frame
+    overlap = min(len(pcm_a) - max(offset, 0), len(pcm_b) - max(-offset, 0)) - frame
+    assert pcm_a[max(offset, 0):max(offset, 0) + overlap] == pcm_b[max(-offset, 0):max(-offset, 0) + overlap]
+
+
+def test_drachtio_compat(fs, ev):
+    """audio.drachtio.org: metadata first, then raw L16 with no header."""
+    rx = receiver("drachtio", "--drachtio", "--rate", "16000", "--channels", "2")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"subprotocol": "audio.drachtio.org", "metadata": {"a": 1}}) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(2)
+    assert status(fs, uuid)["subprotocol"] == "audio.drachtio.org"
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert conn["metadata"] == {"a": 1} and conn["frames"] > 50 and conn["close_code"] == 1000
+
+
+def test_mixes_and_rates(fs, ev):
+    """Each mix and rate yields the layout and frame size it announces (the receiver checks both)."""
+    rx = receiver("mixes")
+    uuid = call(fs)
+    cases = [("stereo", 8000), ("mono-caller", 24000), ("mono-agent", 48000), ("mixed", 16000)]
+    for name, (mix, rate) in zip("abcd", cases):
+        assert start(fs, uuid, wss(rx.port), {"name": name, "mix": mix, "rate": rate}) == "+OK"
+    ev.wait("connect", uuid, count=4)
+    time.sleep(3)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=4)
+    conns = {c["start"]["tap"]: c for c in clean(rx.stop())}
+    for name, (mix, rate) in zip("abcd", cases):
+        fmt = conns[name]["start"]["format"]
+        assert fmt["rate"] == rate and fmt["channels"] == (2 if mix == "stereo" else 1)
+        file_rate, chans = channels(conns[name]["wav"])
+        want = {"stereo": None, "mono-caller": 440, "mono-agent": 1000, "mixed": None}[mix]
+        if want:
+            assert abs(peak(chans[0], file_rate) - want) <= 10, (mix, peak(chans[0], file_rate))
+
+
+# --- events, pause, protocol edges -----------------------------------------------------------------
+
+def test_pause_resume_dtmf_hold(fs, ev):
+    """Paused audio never leaves; DTMF keyed while paused is suppressed; DTMF and hold are evented."""
+    rx = receiver("pause")
+    uuid = call(fs)
+    b_leg = other_leg(fs, uuid)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    assert fs.api(f"audio_tap {uuid} pause") == "+OK"
+    assert status(fs, uuid)["paused"] is True
+    fs.api(f"uuid_send_dtmf {b_leg} 4")
+    time.sleep(1.5)
+    assert fs.api(f"audio_tap {uuid} resume") == "+OK"
+    time.sleep(0.5)
+    fs.api(f"uuid_send_dtmf {b_leg} 7")
+    time.sleep(0.5)
+    fs.api(f"uuid_hold {uuid}")
+    time.sleep(0.5)
+    fs.api(f"uuid_hold off {uuid}")
+    time.sleep(1)
+    st = status(fs, uuid)
+    assert st["dtmf_suppressed"] == 1 and st["paused"] is False
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    events = [e["event"] for e in conn["events"]]
+    assert events[:2] == ["pause", "resume"], events
+    assert {"dtmf", "hold", "unhold"} <= set(events), events
+    dtmf = [e for e in conn["events"] if e["event"] == "dtmf"]
+    assert [e["digit"] for e in dtmf] == ["7"]
+
+
+def test_pause_survives_reconnect(fs, ev):
+    """Paused, then the connection dies: the new connection repeats pause right after start."""
+    rx = receiver("pause-reconnect", "--no-pong-after", "0")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    assert fs.api(f"audio_tap {uuid} pause") == "+OK"
+    ev.wait("reconnect", uuid, timeout=15)
+    time.sleep(1)
+    assert fs.api(f"audio_tap {uuid} resume") == "+OK"
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    first, second = clean(rx.stop())
+    assert [e["event"] for e in second["events"]][:2] == ["pause", "resume"]
+    assert second["frames"] > 0 and second["gap_flags"] >= 1
+
+
+def test_no_subprotocol_refused(fs, ev):
+    """A server that selects no subprotocol is refused (libwebsockets alone would accept it)."""
+    server = odd("noproto")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(server.port)) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "subprotocol" in reason, reason
+    hangup(fs, uuid)
+    assert server.stop()["received"] == 0
+
+
+def test_hostile_server(fs, ev):
+    """Unknown, binary, oversized, broken and fragmented server messages: counted, evented or ignored;
+    a stop with a non-string reason is invalid and does not stop the tap."""
+    server = odd("hostile")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(server.port)) == "+OK"
+    wait_for(lambda: status(fs, uuid)["server_messages"] >= 2, what="server messages")
+    time.sleep(1)
+    st = status(fs, uuid)
+    assert st["state"] == "connected" and st["binary_rejected"] == 1 and st["invalid_server_messages"] == 3, st
+    bodies = [json.loads(e["_body"]) for e in ev.matching("server_message", uuid)]
+    assert {"type": "transcript", "text": "hello"} in bodies and {"type": "fragmented"} in bodies
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    server.stop()
+
+
+def test_record_session_coexists(fs, ev):
+    """record_session and a tap on the same channel: both complete."""
+    rx = receiver("record")
+    uuid = call(fs)
+    rec = OUT / f"rec-{uuid}.wav"
+    assert fs.api(f"uuid_record {uuid} start {rec}").startswith("+OK")
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    time.sleep(4)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    wait_for(lambda: rec.exists() and rec.stat().st_size > 0, what="recording")
+    with wave.open(str(rec)) as w:
+        assert w.getnframes() / w.getframerate() >= 3.5
+    assert conn["frames"] >= 175
+
+
+# --- lifecycle -------------------------------------------------------------------------------------
+
+def test_hangup_in_every_state(fs, ev):
+    """Hang up while connecting, reconnecting, connected, paused and stopping: every tap is freed."""
+    silent = odd("silent")
+    stall = receiver("stall", "--stall-after", "5")
+    fine = receiver("states")
+    plan = {
+        "connecting": (wss(silent.port), None),
+        "reconnecting": (wss(1), None),  # nothing listens on port 1
+        "connected": (wss(fine.port), None),
+        "paused": (wss(fine.port), "pause"),
+        "stopping": (wss(stall.port), "stop"),
+    }
+    for state, (url, action) in plan.items():
+        uuid = call(fs)
+        assert start(fs, uuid, url) == "+OK"
+        if state in ("connected", "paused", "stopping"):
+            ev.wait("connect", uuid)
+        if action == "pause":
+            assert fs.api(f"audio_tap {uuid} pause") == "+OK"
+        if action == "stop":
+            stall.wait_line("FAULT stall")
+            assert fs.api(f"audio_tap {uuid} stop default draining") == "+OK"
+        if state == "reconnecting":
+            ev.wait("connect_failed", uuid)
+        time.sleep(0.5)
+        if state != "stopping":
+            assert status(fs, uuid)["state"] == state.replace("paused", "connected"), state
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid)
+        no_taps(fs)
+    clean(fine.stop())
+    clean(stall.stop())
+    silent.stop()
+
+
+def test_repeated_start_stop(fs, ev):
+    """Many start/stop cycles on one call: every tap ends cleanly and memory is given back."""
+    rx = receiver("cycles")
+    uuid = call(fs)
+    for i in range(20):
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid, count=i + 1)
+        time.sleep(0.1)
+        assert fs.api(f"audio_tap {uuid} stop default cycle-{i}") == "+OK"
+        ev.wait("stopped", uuid, count=i + 1)
+    no_taps(fs)
+    hangup(fs, uuid)
+    conns = clean(rx.stop())
+    assert len(conns) == 20 and all(c["stop"]["reason"].startswith("cycle-") for c in conns)
+
+
+def test_stop_hangup_race(fs, ev, password):
+    """stop and hangup at the same moment, many times: no crash, every tap freed."""
+    rx = receiver("race")
+    other = esl.Connection(password)
+    for _ in range(10):
+        uuid = call(fs)
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid)
+        t = threading.Thread(target=other.api, args=(f"audio_tap {uuid} stop",))
+        t.start()
+        hangup(fs, uuid)
+        t.join()
+        ev.wait("stopped", uuid)
+    other.close()
+    no_taps(fs)
+    clean(rx.stop())
+
+
+def test_max_taps(fs):
+    assert configure(fs, max_taps=2) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(1), {"name": "a"}) == "+OK"
+    assert start(fs, uuid, wss(1), {"name": "b"}) == "+OK"
+    assert "max-taps" in start(fs, uuid, wss(1), {"name": "c"})
+
+
+def test_refused_starts(fs):
+    """Bad input is refused whole, with a reason, and starts nothing."""
+    uuid = call(fs)
+    before = stats(fs)["taps_started"]
+    assert "allow-insecure" in start(fs, uuid, "ws://localhost:1/x")
+    assert start(fs, uuid, "wss://user:pw@localhost:1/x").startswith("-ERR")
+    assert start(fs, uuid, wss(1), {"bogus": 1}).startswith("-ERR")
+    assert start(fs, uuid, wss(1), {"headers": {"Host": "x"}}).startswith("-ERR")
+    assert fs.api(f"audio_tap {uuid} start {wss(1)} {{not json").startswith("-ERR")
+    assert fs.api(f"audio_tap {uuid} stop default bad\x01reason").startswith("-ERR")
+    assert stats(fs)["taps_started"] == before
+
+
+def test_insecure_allowed_when_configured(fs, ev):
+    assert configure(fs, allow_insecure="true") == "+OK"
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "insecure"), "--insecure"])
+    uuid = call(fs)
+    assert start(fs, uuid, f"ws://127.0.0.1:{rx.port}/tap") == "+OK"
+    ev.wait("connect", uuid)
+    assert "unencrypted" in ev.log_text()
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    clean(rx.stop())
+
+
+def test_bad_config_refused_on_reload(fs, ev):
+    """A bad config fails reload loudly and leaves the running one in place."""
+    for bad in ({"tls_verify": "false"}, {"ping_timeout_s": "1"}, {"buffer_seconds": "x"},
+                {"tls_ca_file": "/it/nonexistent.pem"}):
+        assert configure(fs, **bad).startswith("-ERR"), bad
+    CONF.write_text(CONF.read_text().replace("</settings>", '<param name="service-threads" value="2"/></settings>'))
+    fs.api("reloadxml")
+    assert "unknown parameter" in fs.api("audio_tap reload")
+    rx = receiver("after-bad-config")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    clean(rx.stop())
+
+
+def test_unload_with_active_taps(fs, ev):
+    """unload is refused while taps run; unload -f stops them cleanly and the call goes on; load again."""
+    rx = receiver("unload")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    reply = fs.api("unload mod_audio_tap")
+    assert reply.startswith("-ERR") and "in use" in reply.lower(), reply
+    assert fs.api("unload -f mod_audio_tap").startswith("+OK")
+    assert fs.api("module_exists mod_audio_tap") == "false"
+    assert exists(fs, uuid)
+    assert fs.api("load mod_audio_tap").startswith("+OK")
+    assert start(fs, uuid, wss(rx.port), {"name": "again"}) == "+OK"
+    time.sleep(1)
+    hangup(fs, uuid)
+    conns = clean(rx.stop())
+    assert conns[0]["stop"]["reason"] == "shutdown"
+    assert conns[1]["start"]["tap"] == "again"
+
+
+def test_stats(fs):
+    s = stats(fs)
+    for key in ("active_taps", "taps_started", "frames_sent", "frames_dropped", "bytes_sent", "reconnects",
+                "connect_failures", "ping_timeouts", "server_stops", "invalid_server_messages", "binary_rejected"):
+        assert isinstance(s[key], (int, float)), key

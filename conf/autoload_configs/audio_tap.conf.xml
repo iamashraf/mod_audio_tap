@@ -1,0 +1,41 @@
+<configuration name="audio_tap.conf" description="Audio Tap">
+  <!-- Every parameter is optional; the values shown are the defaults. An unknown or repeated parameter,
+       or a value out of range, stops the module from loading. Changes apply with `audio_tap reload`:
+       new taps use the new values, and new connections the new TLS files. -->
+  <settings>
+    <!-- Receiver used when start gives `default` or no URL (and no audio_tap_url channel variable). -->
+    <!-- <param name="default-url" value="wss://receiver.example:9443/tap"/> -->
+    <!-- audio-tap.v1, or audio.drachtio.org for receivers written for mod_audio_fork. -->
+    <!-- <param name="default-subprotocol" value="audio-tap.v1"/> -->
+
+    <!-- ws:// without TLS. Each such start logs a warning. -->
+    <!-- <param name="allow-insecure" value="false"/> -->
+    <!-- Only true is accepted: certificate and hostname checks cannot be turned off. -->
+    <!-- <param name="tls-verify" value="true"/> -->
+    <!-- CA bundle for the receiver's certificate. When set, it is the only trust anchor;
+         otherwise the system store is used. -->
+    <!-- <param name="tls-ca-file" value="/etc/audio_tap/ca.crt"/> -->
+    <!-- Client certificate for mTLS. The key file must not be readable by other users. -->
+    <!-- <param name="tls-client-cert" value="/etc/audio_tap/client.crt"/> -->
+    <!-- <param name="tls-client-key" value="/etc/audio_tap/client.key"/> -->
+
+    <!-- Default bearer token. Keep it out of this file: set it from the environment with
+         <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
+         (or vars.xml) and use value="$${audio_tap_token}". -->
+    <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
+
+    <!-- <param name="connect-timeout-ms" value="3000"/> -->
+    <!-- WebSocket pings; no pong for ping-timeout-s means reconnect. -->
+    <!-- <param name="ping-interval-s" value="15"/> -->
+    <!-- <param name="ping-timeout-s" value="30"/> -->
+    <!-- Audio kept per tap while disconnected or slow; the oldest is dropped beyond it. -->
+    <!-- <param name="buffer-seconds" value="5"/> -->
+    <!-- Reconnect backoff, with jitter. TLS and refused handshakes wait the maximum. -->
+    <!-- <param name="reconnect-min-ms" value="250"/> -->
+    <!-- <param name="reconnect-max-ms" value="4000"/> -->
+    <!-- New taps are refused above this many. -->
+    <!-- <param name="max-taps" value="500"/> -->
+    <!-- Largest text message accepted from a receiver. -->
+    <!-- <param name="max-message-bytes" value="65536"/> -->
+  </settings>
+</configuration>

@@ -89,6 +89,20 @@ size_t tap_reg_get_call(tap_reg_t *r, const char *uuid, tap_node_t **out, size_t
 	return count;
 }
 
+size_t tap_reg_get_all(tap_reg_t *r, tap_node_t **out, size_t max)
+{
+	tap_node_t *n;
+	size_t count = 0;
+
+	pthread_mutex_lock(&r->mutex);
+	for (n = r->head; n && count < max; n = n->next) {
+		n->api_refs++;
+		out[count++] = n;
+	}
+	pthread_mutex_unlock(&r->mutex);
+	return count;
+}
+
 void tap_reg_put(tap_reg_t *r, tap_node_t *n)
 {
 	pthread_mutex_lock(&r->mutex);

@@ -74,6 +74,8 @@ int tap_reg_add(tap_reg_t *r, tap_node_t *n, size_t max);
 tap_node_t *tap_reg_get(tap_reg_t *r, const char *uuid, const char *name);
 /* Up to max live taps of a call, each with an API reference. */
 size_t tap_reg_get_call(tap_reg_t *r, const char *uuid, tap_node_t **out, size_t max);
+/* Up to max listed taps, live or retired, each with an API reference. For shutdown and stats. */
+size_t tap_reg_get_all(tap_reg_t *r, tap_node_t **out, size_t max);
 /* Ends an API reference. The node may be freed as soon as this returns. */
 void tap_reg_put(tap_reg_t *r, tap_node_t *n);
 /* Hides the tap from lookups. 1 the first time. */

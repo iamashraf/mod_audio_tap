@@ -36,7 +36,7 @@ static void test_add_get(void)
 {
 	tap_reg_t r;
 	tap_node_t *a = node("u1", "default"), *b = node("u1", "default"), *c = node("u1", "ai"), *d = node("u2", "x");
-	tap_node_t *got[4];
+	tap_node_t *got[5];
 
 	assert(tap_reg_init(&r) == 0);
 	assert(tap_reg_add(&r, a, 3) == 0);
@@ -58,6 +58,13 @@ static void test_add_get(void)
 	assert(tap_reg_get_call(&r, "u1", got, 4) == 2);
 	tap_reg_put(&r, got[0]);
 	tap_reg_put(&r, got[1]);
+	/* every listed tap, retired ones too */
+	assert(tap_reg_get_all(&r, got, 4) == 3 && a->api_refs == 4);
+	assert(tap_reg_get_all(&r, got + 3, 1) == 1);
+	tap_reg_put(&r, got[0]);
+	tap_reg_put(&r, got[1]);
+	tap_reg_put(&r, got[2]);
+	tap_reg_put(&r, got[3]);
 	tap_reg_destroy(&r);
 	free(a);
 	free(b);
