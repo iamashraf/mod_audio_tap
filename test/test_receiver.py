@@ -698,12 +698,13 @@ def test_server_stop(receiver):
 
 def test_faults_can_apply_to_every_connection(receiver):
     r = receiver("--stop-after", "0", "--fault-connections", "0")
-    for _ in range(2):
+    for call in ("first", "second"):
         with client(r) as ws:
-            ws.send(start_msg())
+            ws.send(start_msg(call_uuid=call))
             assert json.loads(ws.recv(timeout=5))["type"] == "stop"
             ws.send(stop_msg("server"))
-    assert [c["faults"] for c in r.stop()["connections"]] == [["stop"], ["stop"]]
+    conns = r.stop()["connections"]
+    assert [(c["faults"], c["violations"]) for c in conns] == [(["stop"], []), (["stop"], [])]
 
 
 def test_sigterm_with_an_open_connection_still_writes_wav_and_summary(receiver):
