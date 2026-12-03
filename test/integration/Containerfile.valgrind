@@ -1,0 +1,7 @@
+# The runtime image with valgrind, for `make valgrind`. Built from the image `make image` produced.
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+USER root
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
+    apt-get update && apt-get install -y --no-install-recommends valgrind
+USER 10001:10001

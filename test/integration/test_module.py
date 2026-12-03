@@ -482,9 +482,14 @@ def test_two_named_taps(fs, ev):
     window = pcm_b[50 * frame:60 * frame]
     at = pcm_a.find(window)
     assert at >= 0 and at % 4 == 0, "tap b's audio is not in tap a's"
-    offset = at - 50 * frame
-    overlap = min(len(pcm_a) - max(offset, 0), len(pcm_b) - max(-offset, 0)) - frame
-    assert pcm_a[max(offset, 0):max(offset, 0) + overlap] == pcm_b[max(-offset, 0):max(-offset, 0) + overlap]
+    # From one second into tap b to the end of either. Each bug buffers the two directions on its own,
+    # so when one direction stalls for a moment one bug may pad a frame the other still had queued
+    # (src/switch_core_media_bug.c switch_core_media_bug_read). Allow that, nothing more.
+    start_b = 50 * frame
+    frames = (min(len(pcm_a) - at, len(pcm_b) - start_b) // frame) - 1
+    same = sum(pcm_a[at + i * frame:at + (i + 1) * frame] == pcm_b[start_b + i * frame:start_b + (i + 1) * frame]
+               for i in range(frames))
+    assert frames > 100 and same >= frames * 0.98, (same, frames)
 
 
 def test_drachtio_compat(fs, ev):
@@ -520,6 +525,42 @@ def test_mixes_and_rates(fs, ev):
         want = {"stereo": None, "mono-caller": 440, "mono-agent": 1000, "mixed": None}[mix]
         if want:
             assert abs(peak(chans[0], file_rate) - want) <= 10, (mix, peak(chans[0], file_rate))
+
+
+def test_dialplan_application(fs, ev):
+    """The audio_tap application, with options from the audio_tap_options channel variable."""
+    rx = receiver("app")
+    uuid = str(uuidlib.uuid4())
+    assert fs.api(f"originate {{origination_uuid={uuid}}}loopback/tap_{rx.port}/it &playback({AGENT_TONE})").startswith("+OK")
+    connected = ev.wait("connect", tap="app")[0]
+    time.sleep(2)
+    hangup(fs, uuid)
+    ev.wait("stopped", connected["Unique-ID"])
+    conn, = clean(rx.stop())
+    assert conn["start"]["tap"] == "app" and conn["start"]["metadata"] == {"from": "dialplan"}
+    assert conn["frames"] > 50
+
+
+def test_concurrent_calls(fs, ev):
+    """Many calls with a tap each at once: nothing dropped, and the media callback stays short."""
+    count = int(os.environ.get("IT_CONCURRENT", "20"))
+    rx = receiver("concurrent")
+    uuids = [call(fs) for _ in range(count)]
+    for uuid in uuids:
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+    for uuid in uuids:
+        ev.wait("connect", uuid)
+    time.sleep(10)
+    s = stats(fs)
+    for uuid in uuids:
+        hangup(fs, uuid)
+    for uuid in uuids:
+        ev.wait("stopped", uuid)
+    conns = clean(rx.stop())
+    assert len(conns) == count and all(c["stop"]["frames_dropped"] == 0 for c in conns)
+    mean = s["media_us_total"] / max(s["media_calls"], 1)
+    print(f"{count} calls: media callback mean {mean:.1f} us, max {s['media_us_max']} us, {s['media_calls']} calls")
+    assert mean < 1000
 
 
 # --- events, pause, protocol edges -----------------------------------------------------------------
@@ -769,5 +810,6 @@ def test_unload_with_active_taps(fs, ev):
 def test_stats(fs):
     s = stats(fs)
     for key in ("active_taps", "taps_started", "frames_sent", "frames_dropped", "bytes_sent", "reconnects",
-                "connect_failures", "ping_timeouts", "server_stops", "invalid_server_messages", "binary_rejected"):
+                "connect_failures", "ping_timeouts", "server_stops", "invalid_server_messages", "binary_rejected",
+                "media_calls", "media_us_total", "media_us_max"):
         assert isinstance(s[key], (int, float)), key

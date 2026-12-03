@@ -59,7 +59,7 @@ static switch_mutex_t *reload_mutex; /* one reload at a time */
 /* ------------------------------------------------------------------------------------------------ */
 /* Events */
 
-void tap_fire(tap_t *t, const char *what, const char *json)
+void tap_fire(const tap_t *t, const char *what, const char *json)
 {
 	switch_event_t *event = NULL;
 	char name[64];
@@ -75,10 +75,10 @@ void tap_fire(tap_t *t, const char *what, const char *json)
 /* Caller holds t->mutex. Pause and resume are never evicted for others: they carry the privacy state. */
 static void queue_event(tap_t *t, tap_ev_t ev)
 {
-	size_t i;
-
 	if (t->opt.subprotocol != TAP_SUB_V1) { return; }
 	if (t->ev_count == TAP_EVENTS_MAX) {
+		size_t i;
+
 		for (i = 0; i < t->ev_count; i++) {
 			tap_ev_kind_t k = t->events[(t->ev_head + i) % TAP_EVENTS_MAX].kind;
 
@@ -202,8 +202,19 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	return 1;
 }
 
+/* Keeps the longest media callback seen: evidence that the media thread is never held up. */
+static void media_time(switch_time_t began)
+{
+	uint_fast64_t us = (uint_fast64_t)(switch_time_now() - began), max = atomic_load(&tap_globals.media_us_max);
+
+	atomic_fetch_add(&tap_globals.media_calls, 1);
+	atomic_fetch_add(&tap_globals.media_us_total, us);
+	while (us > max && !atomic_compare_exchange_weak(&tap_globals.media_us_max, &max, us)) {}
+}
+
 static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 {
+	switch_time_t began = switch_time_now();
 	push_ctx_t ctx = {t, 0};
 	int got = 0;
 
@@ -223,6 +234,7 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 		(void)bug_take(t, bug, SWITCH_FALSE, &ctx);
 	}
 	if (ctx.pushed) { tap_ws_wake(t); }
+	media_time(began);
 	return SWITCH_TRUE;
 }
 
@@ -336,7 +348,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 								 size_t errlen)
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
-	switch_caller_profile_t *profile = switch_channel_get_caller_profile(channel);
+	const switch_caller_profile_t *profile = switch_channel_get_caller_profile(channel);
 	switch_media_bug_flag_t flags = SMBF_READ_PING;
 	switch_media_bug_t *bug = NULL;
 	tap_conf_t *conf = NULL;
@@ -487,31 +499,44 @@ static char *status_json(tap_t *t)
 	cJSON *o = cJSON_CreateObject();
 	char *out;
 
+	const char *state;
+	char error[TAP_ERROR_MAX];
+	uint64_t dropped;
+	size_t buffered;
+	int64_t rtt;
+	int paused;
+
 	if (!o) { return NULL; }
+	/* copy under the lock, build after: the media thread waits on this lock */
 	pthread_mutex_lock(&t->mutex);
+	state = tap_state_name(t);
+	paused = t->paused;
+	dropped = tap_buffer_dropped(t->ring);
+	buffered = tap_buffer_count(t->ring);
+	rtt = t->rtt_ms;
+	(void)snprintf(error, sizeof(error), "%s", t->last_error);
+	pthread_mutex_unlock(&t->mutex);
 	cJSON_AddStringToObject(o, "name", t->node.name);
-	cJSON_AddStringToObject(o, "state", tap_state_name(t));
-	cJSON_AddBoolToObject(o, "paused", t->paused);
+	cJSON_AddStringToObject(o, "state", state);
+	cJSON_AddBoolToObject(o, "paused", paused);
 	cJSON_AddStringToObject(o, "url", t->url_redacted);
 	cJSON_AddStringToObject(o, "subprotocol",
 							t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1");
 	cJSON_AddNumberToObject(o, "rate", t->opt.rate);
 	cJSON_AddNumberToObject(o, "channels", t->channels);
 	cJSON_AddStringToObject(o, "started_at", t->started_at);
-	cJSON_AddNumberToObject(o, "frames_dropped",
-							(double)(tap_buffer_dropped(t->ring) + atomic_load(&t->drain_dropped)));
-	cJSON_AddNumberToObject(o, "buffered_frames", (double)tap_buffer_count(t->ring));
-	if (t->last_error[0]) {
-		cJSON_AddStringToObject(o, "last_error", t->last_error);
+	cJSON_AddNumberToObject(o, "frames_dropped", (double)(dropped + atomic_load(&t->drain_dropped)));
+	cJSON_AddNumberToObject(o, "buffered_frames", (double)buffered);
+	if (error[0]) {
+		cJSON_AddStringToObject(o, "last_error", error);
 	} else {
 		cJSON_AddNullToObject(o, "last_error");
 	}
-	if (t->rtt_ms >= 0) {
-		cJSON_AddNumberToObject(o, "last_ping_rtt_ms", (double)t->rtt_ms);
+	if (rtt >= 0) {
+		cJSON_AddNumberToObject(o, "last_ping_rtt_ms", (double)rtt);
 	} else {
 		cJSON_AddNullToObject(o, "last_ping_rtt_ms");
 	}
-	pthread_mutex_unlock(&t->mutex);
 	cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
 	cJSON_AddNumberToObject(o, "bytes_sent", (double)atomic_load(&t->bytes_sent));
 	cJSON_AddNumberToObject(o, "reconnects", (double)atomic_load(&t->reconnects));
@@ -548,6 +573,9 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&g->binary_rejected));
 	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
 	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
+	cJSON_AddNumberToObject(o, "media_calls", (double)atomic_load(&g->media_calls));
+	cJSON_AddNumberToObject(o, "media_us_total", (double)atomic_load(&g->media_us_total));
+	cJSON_AddNumberToObject(o, "media_us_max", (double)atomic_load(&g->media_us_max));
 	out = cJSON_PrintUnformatted(o);
 	cJSON_Delete(o);
 	return out;
@@ -732,12 +760,12 @@ static char *rest(char *p)
 
 static void tap_cmd(const char *uuid, const char *verb, char *args, switch_stream_handle_t *stream)
 {
-	char err[256] = "";
 	char *name = next_word(&args), *why = rest(args);
 	tap_t *t;
 
 	if (!strcmp(verb, "start")) {
 		switch_core_session_t *session = switch_core_session_locate(uuid);
+		char err[256] = "";
 
 		if (!session) {
 			stream->write_function(stream, "-ERR no such channel\n");
@@ -849,7 +877,8 @@ SWITCH_STANDARD_API(audio_tap_api)
 SWITCH_STANDARD_APP(audio_tap_app)
 {
 	char err[256] = "";
-	char *buf = zstr(data) ? NULL : strdup(data), *p = buf, *url = NULL;
+	char *buf = zstr(data) ? NULL : strdup(data), *p = buf;
+	const char *url = NULL;
 
 	if (buf && strlen(buf) > CMD_MAX) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR, "audio_tap: arguments too long\n");
@@ -973,13 +1002,14 @@ static size_t open_bugs(void)
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown)
 {
 	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
-	size_t n, i, waited;
+	size_t waited;
 
 	atomic_store(&tap_globals.accepting, 0);
 	unbind_events();
 	switch_console_set_complete("del audio_tap");
 	if (all) {
-		n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT);
+		size_t n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT), i;
+
 		for (i = 0; i < n; i++) {
 			request_stop((tap_t *)all[i], "shutdown");
 			tap_reg_put(&tap_globals.reg, all[i]);

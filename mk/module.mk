@@ -28,6 +28,7 @@ IT_IMAGE := localhost/audio-tap-it
 IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
 IT_SECONDS ?= 30
+IT_CONCURRENT ?= 50
 PYTEST_IT ?=
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
 	--security-opt no-new-privileges --read-only --tmpfs /tmp \
@@ -53,9 +54,53 @@ integration: image it-setup
 	$(IT_FS_RUN)
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
-		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) \
+		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) -e IT_CONCURRENT=$(IT_CONCURRENT) \
 		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) \
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) test_module.py; \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
 .PHONY: it-image it-setup integration
+
+# FreeSWITCH under valgrind memcheck through one pass of the module's paths. Report: build/it/valgrind.log
+# -vg keeps modules mapped at shutdown (src/switch_loadable_module.c do_shutdown, SCF_VG), so their frames
+# keep their names in the report.
+VG_IMAGE := localhost/mod_audio_tap-valgrind:$(FS_VERSION:v%=%)
+VG_FLAGS := --tool=memcheck --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite \
+	--num-callers=30 --error-limit=no --log-file=/it/out/valgrind.log
+
+valgrind: image it-setup
+	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
+	$(MAKE) --no-print-directory it-fs IT_FS_IMAGE=$(VG_IMAGE) IT_FS_CMD="valgrind $(VG_FLAGS) $(IT_FS_CMD) -vg"
+	mkdir -p build/it
+	$(PODMAN) run --rm --network container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
+		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp \
+		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) python -B valgrind_run.py; \
+	rc=$$?; $(PODMAN) wait $(IT_FS) >/dev/null; $(PODMAN) logs $(IT_FS) > build/it/freeswitch-valgrind.log 2>&1; \
+	$(PODMAN) run --rm -v $(IT_VOLUME):/it:ro $(IT_IMAGE) cat /it/out/valgrind.log > build/it/valgrind.log; \
+	$(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
+
+it-fs:
+	$(IT_FS_RUN)
+
+.PHONY: valgrind it-fs
+
+# cppcheck on the glue files, against the headers of the base image (FreeSWITCH, lws, OpenSSL).
+# The core lint covers the pure files; these need FreeSWITCH to compile, which the image build does
+# with -Wall -Wextra -Werror. Only findings in our own files count.
+GLUE_SRC := mod_audio_tap.c tap_ws.c
+lint: lint-module
+
+lint-module: core-image
+	rm -rf build/hdr && mkdir -p build/hdr
+	$(PODMAN) create --name audio-tap-hdr $(BASE_IMAGE) >/dev/null
+	$(PODMAN) cp audio-tap-hdr:/usr/local/freeswitch/include/freeswitch build/hdr/ && \
+	$(PODMAN) cp audio-tap-hdr:/usr/local/include build/hdr/local && \
+	$(PODMAN) cp audio-tap-hdr:/usr/include/openssl build/hdr/; rc=$$?; \
+	$(PODMAN) rm audio-tap-hdr >/dev/null; exit $$rc
+	$(PODMAN) run --rm --network none --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges \
+		--userns keep-id -v $(CURDIR):/src:ro $(CORE_IMAGE) sh -c 'cppcheck --enable=warning,style,performance,portability \
+		--check-level=exhaustive --inline-suppr --suppress=missingIncludeSystem --suppress=missingInclude \
+		-DOPENSSL_CONFIGURED_API=30000 -I build/hdr/freeswitch -I build/hdr/local -I build/hdr -I . $(GLUE_SRC) \
+		2>&1 | grep -E "^(mod_audio_tap|tap_ws)\.c:" -A2 > /tmp/glue.txt; cat /tmp/glue.txt; test ! -s /tmp/glue.txt'
+
+.PHONY: lint-module

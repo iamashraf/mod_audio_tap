@@ -174,7 +174,7 @@ static void set_error(tap_t *t, const char *why)
 }
 
 /* Fires an event whose body is a JSON object built from key/value pairs. */
-static void fire_obj(tap_t *t, const char *what, cJSON *obj)
+static void fire_obj(const tap_t *t, const char *what, cJSON *obj)
 {
 	char *json = obj ? cJSON_PrintUnformatted(obj) : NULL;
 
@@ -337,7 +337,6 @@ static void finish(tap_t *t)
 {
 	char reason[TAP_REASON_MAX];
 	size_t left;
-	cJSON *o;
 
 	set_state(t, TAP_ST_DONE);
 	/* the media callback prunes the bug at its next frame; a hangup has closed it already */
@@ -351,7 +350,8 @@ static void finish(tap_t *t)
 	TAP_COUNT(t, drain_dropped, left);
 	if (!t->stopped_fired) {
 		t->stopped_fired = 1;
-		o = obj_reason(reason);
+		cJSON *o = obj_reason(reason);
+
 		if (o) {
 			cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
 			cJSON_AddNumberToObject(o, "frames_dropped", (double)frames_dropped(t));
@@ -438,7 +438,6 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 		t->established_once && (t->state == TAP_ST_OPEN || t->state == TAP_ST_DRAINING || t->state == TAP_ST_CLOSING);
 	char reason[TAP_ERROR_MAX];
 	uint32_t delay;
-	cJSON *o;
 
 	if (!t->conn_live) { return; }
 	t->conn_live = 0;
@@ -480,7 +479,8 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 	delay = tap_backoff_ms(t->failures, cls, (uint32_t)t->reconnect_min_ms, (uint32_t)t->reconnect_max_ms,
 						   tap_rand(&t->rnd));
 	if (!was_open) {
-		o = obj_reason(reason);
+		cJSON *o = obj_reason(reason);
+
 		if (o) { cJSON_AddNumberToObject(o, "retry_ms", delay); }
 		fire_obj(t, "connect_failed", o);
 	}
@@ -849,7 +849,8 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 		if (len >= 2 && !t->filter_error[0]) {
 			const unsigned char *c = in;
 
-			(void)snprintf(t->filter_error, sizeof(t->filter_error), "receiver closed with %u", (c[0] << 8) | c[1]);
+			(void)snprintf(t->filter_error, sizeof(t->filter_error), "receiver closed with %u",
+						   (unsigned)((c[0] << 8) | c[1]));
 		}
 		return 0;
 	case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
@@ -944,6 +945,7 @@ static void step(tap_t *t, uint64_t now)
 	}
 
 	/* overrun: at most once per second per tap, from here and never from the media thread */
+	if (t->state == TAP_ST_DONE) { return; }
 	dropped = frames_dropped(t);
 	if (dropped > t->overrun_reported && now - t->last_overrun_ms >= 1000) {
 		cJSON *o = cJSON_CreateObject();

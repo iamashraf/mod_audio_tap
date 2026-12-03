@@ -6,7 +6,8 @@
   <section name="configuration">
     <configuration name="switch.conf">
       <settings>
-        <param name="max-sessions" value="200"/>
+        <param name="max-sessions" value="400"/>
+        <param name="sessions-per-second" value="1000"/>
         <param name="loglevel" value="debug"/>
       </settings>
     </configuration>
@@ -47,6 +48,15 @@
       <extension name="tone440">
         <condition field="destination_number" expression="^tone440$">
           <action application="answer"/>
+          <action application="endless_playback" data="tone_stream://%(1000,0,440)"/>
+        </condition>
+      </extension>
+      <!-- A leg that taps itself from the dialplan: the far end of tap_<port>. -->
+      <extension name="tapped">
+        <condition field="destination_number" expression="^tap_(\d+)$">
+          <action application="answer"/>
+          <action application="set" data="audio_tap_options={&quot;name&quot;:&quot;app&quot;,&quot;metadata&quot;:{&quot;from&quot;:&quot;dialplan&quot;}}"/>
+          <action application="audio_tap" data="wss://localhost:$1/tap"/>
           <action application="endless_playback" data="tone_stream://%(1000,0,440)"/>
         </condition>
       </extension>

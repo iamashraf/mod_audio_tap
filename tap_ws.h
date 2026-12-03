@@ -149,7 +149,8 @@ typedef struct {
 	atomic_uint_fast64_t started, refused, frames_sent, frames_dropped, bytes_sent, reconnects, connect_failures;
 	atomic_uint_fast64_t server_stops, server_messages, invalid_server_messages, binary_rejected, events_dropped;
 	atomic_uint_fast64_t dtmf_suppressed, ping_timeouts, drain_dropped;
-	atomic_int_fast64_t last_started_us; /* keeps started_at unique */
+	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */
+	atomic_int_fast64_t last_started_us;							/* keeps started_at unique */
 } tap_globals_t;
 
 extern tap_globals_t tap_globals;
@@ -182,7 +183,7 @@ const char *tap_state_name(const tap_t *t); /* under t->mutex */
 
 /* mod_audio_tap.c */
 /* Fires audio_tap::<what> for t with json as the body. No locks may be held. */
-void tap_fire(tap_t *t, const char *what, const char *json);
+void tap_fire(const tap_t *t, const char *what, const char *json);
 #endif
 
 /* For Emacs:
