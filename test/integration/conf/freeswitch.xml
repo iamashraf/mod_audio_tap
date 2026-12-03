@@ -51,6 +51,13 @@
           <action application="endless_playback" data="tone_stream://%(1000,0,440)"/>
         </condition>
       </extension>
+      <!-- The far end of a bridged pair: a 1 kHz tone file written by the test. -->
+      <extension name="tone1000">
+        <condition field="destination_number" expression="^tone1000$">
+          <action application="answer"/>
+          <action application="playback" data="/it/out/tone1000.wav"/>
+        </condition>
+      </extension>
       <!-- A leg that taps itself from the dialplan: the far end of tap_<port>. -->
       <extension name="tapped">
         <condition field="destination_number" expression="^tap_(\d+)$">

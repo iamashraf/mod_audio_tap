@@ -38,9 +38,6 @@
 #define TAPS_PER_CALL 16							  /* most taps an event on one call reaches */
 #define SHUTDOWN_BUG_MS 10000  /* every bug must have closed by then, or the module stays loaded */
 #define SHUTDOWN_DRAIN_MS 3000 /* stop messages and closes, then the rest is cut */
-/* Reads in a row that found one direction empty before the other goes on alone: 60 ms of jitter between
- * the read and write sides is absorbed without padding. */
-#define TAP_STARVED_PINGS 3
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown);
@@ -177,7 +174,10 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	if (switch_core_media_bug_read(bug, &frame, fill) != SWITCH_STATUS_SUCCESS || !frame.datalen) { return 0; }
 	channels = frame.channels ? frame.channels : 1;
 	/* a stereo codec in a mono mix: not a format this tap can carry */
-	if ((int)channels != t->channels) { return 1; }
+	if ((int)channels != t->channels) {
+		atomic_fetch_add(&tap_globals.format_errors, 1);
+		return 1;
+	}
 	samples = frame.datalen / 2 / channels;
 	if ((int)frame.rate != t->opt.rate) {
 		if (!t->resampler || t->resampler_from != (int)frame.rate) {
@@ -189,6 +189,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 									   (uint32_t)(sizeof(t->raw) / sizeof(int16_t)), SWITCH_RESAMPLE_QUALITY,
 									   channels) != SWITCH_STATUS_SUCCESS) {
 				t->resampler = NULL;
+				atomic_fetch_add(&tap_globals.format_errors, 1);
 				return 0;
 			}
 			t->resampler_from = (int)frame.rate;
@@ -216,22 +217,27 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 {
 	switch_time_t began = switch_time_now();
 	push_ctx_t ctx = {t, 0};
-	int got = 0;
+	int flush;
 
 	/* finished: the receiver stopped the tap or it gave up; returning false prunes the bug */
 	if (atomic_load(&t->finished)) { return SWITCH_FALSE; }
-	/* Take frames only while both directions have one, so caller and agent stay aligned. The read and
-	 * write sides fill on different threads and clocks; reading with fill off at once, as record_session
-	 * does, pads a direction that is a moment late with silence (src/switch_core_media_bug.c
-	 * switch_core_media_bug_read, fill_write). Read until empty, also while paused, so paused audio is
-	 * consumed here and never comes out later. */
-	while (bug_take(t, bug, SWITCH_TRUE, &ctx)) { got = 1; }
-	if (got) {
-		t->starved = 0;
-	} else if (++t->starved >= TAP_STARVED_PINGS) {
-		/* One side has stopped (hold, one-way audio, silence suppression): carry on with what there is,
-		 * one frame per read, padded. */
-		(void)bug_take(t, bug, SWITCH_FALSE, &ctx);
+	pthread_mutex_lock(&t->mutex);
+	flush = t->flush_bug;
+	t->flush_bug = 0;
+	pthread_mutex_unlock(&t->mutex);
+	if (flush) {
+		/* After a resume: what the bug still holds, and the resampler's history, were captured while
+		 * paused. The bug's mutexes are recursive, and this callback runs holding the read one
+		 * (src/switch_core_media_bug.c switch_core_media_bug_add, SWITCH_MUTEX_NESTED). The resampler is
+		 * made again at the next frame: an allocation once per resume. */
+		switch_core_media_bug_flush(bug);
+		if (t->resampler) { switch_resample_destroy(&t->resampler); }
+	}
+	/* As record_session reads (src/switch_ivr_async.c record_callback, SWITCH_ABC_TYPE_READ_PING): the
+	 * first read may pad a direction that has nothing yet, the rest only take aligned pairs. Read until
+	 * empty, also while paused, so paused audio is consumed here and never comes out later. */
+	if (bug_take(t, bug, SWITCH_FALSE, &ctx)) {
+		while (bug_take(t, bug, SWITCH_TRUE, &ctx)) {}
 	}
 	if (ctx.pushed) { tap_ws_wake(t); }
 	media_time(began);
@@ -573,6 +579,7 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&g->binary_rejected));
 	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
 	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
+	cJSON_AddNumberToObject(o, "format_errors", (double)atomic_load(&g->format_errors));
 	cJSON_AddNumberToObject(o, "media_calls", (double)atomic_load(&g->media_calls));
 	cJSON_AddNumberToObject(o, "media_us_total", (double)atomic_load(&g->media_us_total));
 	cJSON_AddNumberToObject(o, "media_us_max", (double)atomic_load(&g->media_us_max));
@@ -797,6 +804,8 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 		if (*why && !word_ok(why, TAP_REASON_MAX - 1, "_.:-")) {
 			stream->write_function(stream, "-ERR reason: up to 63 of A-Z a-z 0-9 _ . : -\n");
 		} else {
+			/* a new tap of this name may start at once, while this one drains */
+			tap_reg_retire(&tap_globals.reg, &t->node);
 			request_stop(t, *why ? why : "api");
 			stream->write_function(stream, "+OK\n");
 		}
@@ -813,6 +822,7 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 			} else {
 				/* before capture restarts: the first frame after the resume carries the gap flag */
 				tap_buffer_mark_resume(t->ring);
+				t->flush_bug = 1;
 				tap_capture_resume(&t->cap);
 			}
 			t->paused = pause;

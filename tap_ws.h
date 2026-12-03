@@ -99,6 +99,7 @@ typedef struct tap_s {
 	char stop_reason[TAP_REASON_MAX];
 	switch_media_bug_t *bug; /* NULL once closed */
 	int bug_closed;			 /* CLOSE ran, or the bug was never added */
+	int flush_bug;			 /* resumed: the media thread empties the bug before reading */
 	tap_state_t pub_state;	 /* copy of state for status */
 	int pub_connected_once;
 	char last_error[TAP_ERROR_MAX];
@@ -114,7 +115,6 @@ typedef struct tap_s {
 	/* Media thread only (the bug callback; CLOSE is its last use). */
 	switch_audio_resampler_t *resampler;
 	int resampler_from;
-	int starved; /* reads in a row that found a direction empty */
 	int16_t raw[TAP_RAW_BYTES / sizeof(int16_t)];
 	unsigned char *mem; /* ring and frame memory, one block */
 
@@ -149,6 +149,7 @@ typedef struct {
 	atomic_uint_fast64_t started, refused, frames_sent, frames_dropped, bytes_sent, reconnects, connect_failures;
 	atomic_uint_fast64_t server_stops, server_messages, invalid_server_messages, binary_rejected, events_dropped;
 	atomic_uint_fast64_t dtmf_suppressed, ping_timeouts, drain_dropped;
+	atomic_uint_fast64_t format_errors; /* frames the media thread could not convert, dropped */
 	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */
 	atomic_int_fast64_t last_started_us;							/* keeps started_at unique */
 } tap_globals_t;

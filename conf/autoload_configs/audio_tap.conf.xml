@@ -3,7 +3,8 @@
        or a value out of range, stops the module from loading. Changes apply with `audio_tap reload`:
        new taps use the new values, and new connections the new TLS files. -->
   <settings>
-    <!-- Receiver used when start gives `default` or no URL (and no audio_tap_url channel variable). -->
+    <!-- Receiver used when start gives `default` or no URL (and no audio_tap_url channel variable).
+         Logs and status hide the query string but show the path: never put a token in the path. -->
     <!-- <param name="default-url" value="wss://receiver.example:9443/tap"/> -->
     <!-- audio-tap.v1, or audio.drachtio.org for receivers written for mod_audio_fork. -->
     <!-- <param name="default-subprotocol" value="audio-tap.v1"/> -->

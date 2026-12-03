@@ -229,7 +229,7 @@ def reset(fs):
     no_taps(fs)
 
 
-# --- functional checks -----------------------------------------------------------------------
+# --- functional checks -----------------------------------------------------------------------------
 
 def test_version_and_usage(fs):
     assert re.fullmatch(r"\d+\.\d+\.\d+", fs.api("audio_tap version"))
@@ -482,14 +482,12 @@ def test_two_named_taps(fs, ev):
     window = pcm_b[50 * frame:60 * frame]
     at = pcm_a.find(window)
     assert at >= 0 and at % 4 == 0, "tap b's audio is not in tap a's"
-    # From one second into tap b to the end of either. Each bug buffers the two directions on its own,
-    # so when one direction stalls for a moment one bug may pad a frame the other still had queued
-    # (src/switch_core_media_bug.c switch_core_media_bug_read). Allow that, nothing more.
+    # From one second into tap b (the first reads of each bug may pad) to the end of either.
     start_b = 50 * frame
     frames = (min(len(pcm_a) - at, len(pcm_b) - start_b) // frame) - 1
     same = sum(pcm_a[at + i * frame:at + (i + 1) * frame] == pcm_b[start_b + i * frame:start_b + (i + 1) * frame]
                for i in range(frames))
-    assert frames > 100 and same >= frames * 0.98, (same, frames)
+    assert frames > 100 and same == frames, (same, frames)
 
 
 def test_drachtio_compat(fs, ev):
@@ -525,6 +523,65 @@ def test_mixes_and_rates(fs, ev):
         want = {"stereo": None, "mono-caller": 440, "mono-agent": 1000, "mixed": None}[mix]
         if want:
             assert abs(peak(chans[0], file_rate) - want) <= 10, (mix, peak(chans[0], file_rate))
+
+
+def test_bridge_and_transfer(fs, ev):
+    """The agent side written by a bridge (another thread), then a transfer mid-tap: one stream, no holes."""
+    rx = receiver("bridge")
+    uuid = str(uuidlib.uuid4())
+    reply = fs.api(f"originate {{origination_uuid={uuid},loopback_bowout=false}}loopback/tone440/it "
+                   f"&bridge({{loopback_bowout=false}}loopback/tone1000/it)")
+    assert reply.startswith("+OK"), reply
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(3)
+    assert fs.api(f"uuid_transfer {uuid} tone440 XML it").startswith("+OK")
+    time.sleep(3)
+    assert status(fs, uuid)["state"] == "connected"
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert conn["holes"] == 0 and conn["frames"] >= 250
+    rate, (left, right) = channels(conn["wav"])
+    assert abs(peak(left, rate) - 440) <= 10 and abs(peak(right, rate) - 1000) <= 10
+
+
+def test_largest_handshake(fs, ev):
+    """The largest handshake allowed: a 2 KiB URL, a 4 KiB bearer token and 16 headers, filling the 16 KiB
+    options limit."""
+    token = "t" * 4096
+    token_file = OUT / "big-token"
+    token_file.write_text(token)
+    rx = receiver("big", "--token-file", str(token_file))
+    base = wss(rx.port, "/")
+    url = base + "p" * (2048 - len(base))
+    headers = {f"X-Big-{i:02d}": "v" * 740 for i in range(16)}
+    assert len(json.dumps({"auth": {"bearer": token}, "headers": headers})) <= 16384
+    uuid = call(fs)
+    assert start(fs, uuid, url, {"auth": {"bearer": token}, "headers": headers}) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert len(conn["path"]) == 2048 - len(base) + 1
+    assert all(conn["headers"].get(k.lower()) == v for k, v in headers.items())
+
+
+def test_restart_right_after_stop(fs, ev):
+    """stop then start with the same name at once: the old tap drains while the new one starts."""
+    rx = receiver("restart")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid, count=2)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=2)
+    first, second = clean(rx.stop())
+    assert first["stop"]["reason"] == "api" and second["resumed"] is False
 
 
 def test_dialplan_application(fs, ev):
@@ -811,5 +868,5 @@ def test_stats(fs):
     s = stats(fs)
     for key in ("active_taps", "taps_started", "frames_sent", "frames_dropped", "bytes_sent", "reconnects",
                 "connect_failures", "ping_timeouts", "server_stops", "invalid_server_messages", "binary_rejected",
-                "media_calls", "media_us_total", "media_us_max"):
+                "format_errors", "media_calls", "media_us_total", "media_us_max"):
         assert isinstance(s[key], (int, float)), key
