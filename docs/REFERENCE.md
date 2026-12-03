@@ -13,7 +13,7 @@ The commands, options, config parameters, events and counters of mod_audio_tap 0
 | `audio_tap <uuid> status [name]` | One tap as JSON. |
 | `audio_tap stats` | Module totals as JSON. |
 | `audio_tap version` | Prints `0.1.0`. |
-| `audio_tap reload` | Reads the config again. |
+| `audio_tap reload` | Reads the config again. Run `reloadxml` first, or file edits are not seen. |
 
 `name` defaults to `default`. Commands answer `+OK`, JSON, `-ERR <reason>` or `-USAGE`. The dialplan application `audio_tap` takes the same `<url|default> [options-json]` as `start`. Its errors go to the log, and the call goes on.
 

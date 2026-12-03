@@ -5,7 +5,7 @@ mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a 
 ## Status
 
 - Version 0.1.0, not yet released. Built against FreeSWITCH 1.11.4 and libwebsockets 4.5.8 (`versions.env`).
-- Last recorded runs: `make unit` and `make lint` passed; `make integration` passed 42 tests and skipped soak and probe. Valgrind, helgrind, fuzzing and trivy were not part of them.
+- Last recorded runs, on arm64: `make check` passed with 42 integration tests. A 500-cycle soak grew FreeSWITCH's resident memory by under 0.5 MB. `make probe` passed and `make trivy` found nothing. Every valgrind and helgrind report that touches the module was triaged, and none is a module bug. Fuzzing was not part of them.
 - Not tested: amd64, real SIP calls (tests use loopback channels), codec or ptime changes mid-call, a live unhold, a wall clock step, IPv6 receivers, unanswered channels, a reload that changes TLS files during reconnects, and production mod_audio_fork receivers.
 
 ## Recording consent
@@ -14,10 +14,10 @@ The module plays no tone and gives no notice. Telling callers and getting their 
 
 ## Quick start
 
-These steps have not been run as written. The module has only been built inside the container image (`make image`).
+These steps were run once on Linux. FreeSWITCH ran in a container built from `make base`, and the receiver ran in a Python 3.14 container. The test call came from `originate`.
 
 1. Build and install the module (see [Build from source](#build-from-source)).
-2. Start the test receiver with a throwaway certificate. It prints `LISTENING` when ready and writes one WAV file per connection to `receiver-out/`.
+2. Start the test receiver with a throwaway certificate. It prints `LISTENING` when ready and writes one WAV file per connection to `receiver-out/`. It needs Python 3.14 on Linux: `test/requirements.txt` pins only the x86_64 and arm64 wheels of that version.
 
    ```sh
    python3 -m venv .venv
@@ -26,8 +26,16 @@ These steps have not been run as written. The module has only been built inside 
    .venv/bin/python test/receiver.py --cert pki/server.crt --key pki/server.key --port 9300
    ```
 
-3. Set `tls-ca-file` to the absolute path of `pki/ca.crt` and run `audio_tap reload`. The FreeSWITCH user must be able to read that file.
-4. Tap a live call and check it:
+3. Make the CA readable by the FreeSWITCH user, because `gen.sh` makes `pki/` private. Set `tls-ca-file` to that copy and reload. `audio_tap reload` alone reads the cached XML, so run `reloadxml` first.
+
+   ```sh
+   sudo install -D -m 644 pki/ca.crt /etc/audio_tap/ca.crt
+   # in audio_tap.conf.xml: <param name="tls-ca-file" value="/etc/audio_tap/ca.crt"/>
+   fs_cli -x reloadxml
+   fs_cli -x 'audio_tap reload'
+   ```
+
+4. Tap a live call and check it. `fs_cli -x 'show channels'` lists the call uuids.
 
    ```sh
    fs_cli -x 'audio_tap <uuid> start wss://localhost:9300/'

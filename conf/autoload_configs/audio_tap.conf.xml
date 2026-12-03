@@ -1,6 +1,6 @@
 <configuration name="audio_tap.conf" description="Audio Tap">
   <!-- Every parameter is optional; the values shown are the defaults. An unknown or repeated parameter,
-       or a value out of range, stops the module from loading. Changes apply with `audio_tap reload`:
+       or a value out of range, stops the module from loading. Changes apply with `reloadxml`, then `audio_tap reload`:
        new taps use the new values, and new connections the new TLS files. -->
   <settings>
     <!-- Receiver used when start gives `default` or no URL (and no audio_tap_url channel variable).
