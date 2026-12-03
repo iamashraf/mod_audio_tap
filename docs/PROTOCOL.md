@@ -18,6 +18,7 @@ All are JSON objects with `type`.
 - `layout` values: `caller`, `agent`, `mixed`. Its length equals `channels`.
 - `event`: `pause`, `resume`, `dtmf`, `hold`, `unhold`.
 - `stop.reason`: `hangup`, `api`, `server`, `shutdown`, or the reason given to `audio_tap stop`. After it, close 1000.
+- Receivers ignore text messages with an unknown `type`, and unknown members of known messages. Such additions keep version 1.
 
 ## Binary audio
 
@@ -35,7 +36,7 @@ All are JSON objects with `type`.
 
 ## Gaps and reconnects
 - `seq` is assigned per captured frame, so dropped frames leave holes. A hole of k means k * 20 ms of lost audio.
-- `ts_ms` keeps running during pause; no audio is sent while paused.
+- Audio captured while paused is never buffered or sent, and gets no `seq`. `ts_ms` keeps running, so the first frame after a pause shows the jump. Frames captured before the pause may still be in flight.
 - After reconnect, `start` has `resumed:true` and `last_seq` = last seq written to the previous connection (null if none). The first audio frame has flag bit 0 set.
 
 ## Server messages
