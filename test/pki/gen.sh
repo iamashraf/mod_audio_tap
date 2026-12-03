@@ -1,0 +1,33 @@
+#!/bin/sh
+# Throwaway PKI for tests. Usage: gen.sh <outdir> [server-SANs]
+# ca, server, client: the good chain. wrong-ca, wrong-client: an unrelated CA and a client it signed.
+# wrong-host: signed by the good CA for another name. Never commit the output.
+set -eu
+out=${1:?usage: gen.sh <outdir> [server-SANs]}
+san=${2:-DNS:localhost,IP:127.0.0.1}
+umask 077
+mkdir -p "$out"
+cd "$out"
+
+key() { openssl genpkey -quiet -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1.key"; }
+
+ca() { # name
+  key "$1"
+  openssl req -x509 -new -key "$1.key" -days 7 -subj "/CN=$1" -out "$1.crt" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign
+}
+
+leaf() { # name issuer usage SANs
+  key "$1"
+  openssl req -x509 -new -key "$1.key" -days 7 -subj "/CN=$1" -out "$1.crt" -CA "$2.crt" -CAkey "$2.key" \
+    -addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature \
+    -addext "extendedKeyUsage=$3" -addext "subjectAltName=$4"
+}
+
+ca ca
+ca wrong-ca
+leaf server ca serverAuth "$san"
+leaf wrong-host ca serverAuth DNS:wrong.invalid
+leaf client ca clientAuth DNS:client
+leaf wrong-client wrong-ca clientAuth DNS:client
+chmod 644 ./*.crt

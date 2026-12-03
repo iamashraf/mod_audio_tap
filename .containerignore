@@ -1,0 +1,8 @@
+# Allow list: only what the builder stage copies.
+*
+!Makefile
+!versions.env
+!mk/
+!*.c
+!*.h
+!conf/
