@@ -115,3 +115,31 @@ lint-module: core-image
 		2>&1 | grep -E "^(mod_audio_tap|tap_ws)\.c:" -A2 > /tmp/glue.txt; cat /tmp/glue.txt; test ! -s /tmp/glue.txt'
 
 .PHONY: lint-module
+
+# Where the media callback's time goes: the module built with -DTAP_PROBE (tap_probe.h), 50 tapped calls,
+# then 50 calls with a bug that only reads and drops (the control). Test build only.
+PROBE_IMAGE := localhost/mod_audio_tap-probe:$(FS_VERSION:v%=%)
+
+probe:
+	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg TAP_EXTRA_CFLAGS=-DTAP_PROBE -t $(PROBE_IMAGE) -f Containerfile .
+	$(MAKE) --no-print-directory integration IT_FS_IMAGE=$(PROBE_IMAGE) PYTEST_IT="-s -rA -k probe"
+
+.PHONY: probe
+
+# Async DNS experiment: lws built with LWS_WITH_SYS_ASYNC_DNS under memcheck, once with the container's
+# own resolv.conf and once with one reachable IPv4 nameserver. Separate tags: the shipped images and the
+# shared base image are not touched. Reports: build/it/adns-default.log, build/it/adns-local.log
+ADNS_IMAGE := localhost/mod_audio_tap-adns:test
+ADNS_MAKE = $(MAKE) --no-print-directory valgrind RUNTIME_IMAGE=$(ADNS_IMAGE) VG_IMAGE=$(ADNS_IMAGE)-vg \
+	LWS_EXTRA_CMAKE=-DLWS_WITH_SYS_ASYNC_DNS=ON
+IMAGE_ARGS += --build-arg LWS_EXTRA_CMAKE=$(LWS_EXTRA_CMAKE)
+
+adns-check:
+	mkdir -p build/it
+	printf 'nameserver 127.0.0.1\n' > build/it/resolv-local.conf
+	-$(ADNS_MAKE)
+	cp build/it/memcheck.log build/it/adns-default.log
+	-$(ADNS_MAKE) IT_FS_EXTRA="-v $(CURDIR)/build/it/resolv-local.conf:/etc/resolv.conf:ro"
+	cp build/it/memcheck.log build/it/adns-local.log
+
+.PHONY: adns-check

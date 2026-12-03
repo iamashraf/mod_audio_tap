@@ -983,3 +983,29 @@ def test_stats(fs):
                 "connect_failures", "ping_timeouts", "server_stops", "invalid_server_messages", "binary_rejected",
                 "format_errors", "media_calls", "media_us_total", "media_us_max"):
         assert isinstance(s[key], (int, float)), key
+
+
+def test_probe_media_callback(fs, ev):
+    """Test builds with the timing probe only: 50 tapped calls, then 50 calls with a do-nothing bug."""
+    if "probe" not in stats(fs):
+        pytest.skip("not a probe build (make probe)")
+    count, seconds = int(os.environ.get("IT_CONCURRENT", "50")), 20
+    rx = receiver("probe")
+    uuids = [call(fs) for _ in range(count)]
+    for uuid in uuids:
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+    time.sleep(seconds)
+    tapped = stats(fs)["probe"]["tap"]
+    for uuid in uuids:
+        hangup(fs, uuid)
+    no_taps(fs)
+    clean(rx.stop())
+    uuids = [call(fs) for _ in range(count)]
+    for uuid in uuids:
+        assert fs.api(f"audio_tap {uuid} probe_control") == "+OK"
+    time.sleep(seconds)
+    control = stats(fs)["probe"]["control"]
+    for uuid in uuids:
+        hangup(fs, uuid)
+    print("probe tap", json.dumps(tapped))
+    print("probe control", json.dumps(control))

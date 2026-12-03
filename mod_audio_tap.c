@@ -18,6 +18,7 @@
 
 /* Attaches a listen-only media bug to a channel and streams its audio to a WebSocket receiver.
  * Threads, locks and lifetime: tap_ws.h and tap_reg.h. The media bug callback only copies. */
+#include "tap_probe.h"
 #include "tap_proto.h"
 #include "tap_ws.h"
 
@@ -161,6 +162,7 @@ typedef struct {
 	int pushed;
 	uint32_t gen; /* pause generation when this callback began */
 	int stale;	  /* a pause or resume came in during the callback */
+	TAP_PROBE_DECL(probe);
 } push_ctx_t;
 
 /* Under t->mutex, from tap_capture_feed. */
@@ -178,12 +180,16 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	switch_frame_t frame = {0};
 	const int16_t *pcm = t->raw;
 	uint32_t channels, samples;
+	switch_status_t status;
 
 	frame.data = t->raw;
 	/* switch_core_media_bug_read checks buflen against one channel's bytes but writes both channels in
 	 * stereo (src/switch_core_media_bug.c switch_core_media_bug_read, memcpy of bytes * 2): give it half. */
 	frame.buflen = sizeof(t->raw) / 2;
-	if (switch_core_media_bug_read(bug, &frame, fill) != SWITCH_STATUS_SUCCESS || !frame.datalen) { return 0; }
+	TAP_PROBE_T0(read0);
+	status = switch_core_media_bug_read(bug, &frame, fill);
+	TAP_PROBE_ADD(&ctx->probe, read, read0);
+	if (status != SWITCH_STATUS_SUCCESS || !frame.datalen) { return 0; }
 	channels = frame.channels ? frame.channels : 1;
 	/* a stereo codec in a mono mix: not a format this tap can carry */
 	if ((int)channels != t->channels) {
@@ -196,10 +202,14 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 			/* The one allocation on this thread: at the first frame and when the codec rate changes, never
 			 * per frame. Sized for the largest read, so processing never reallocates
 			 * (src/switch_resample.c switch_resample_process). */
+			TAP_PROBE_T0(create0);
+
 			if (t->resampler) { switch_resample_destroy(&t->resampler); }
-			if (switch_resample_create(&t->resampler, frame.rate, (uint32_t)t->opt.rate,
-									   (uint32_t)(sizeof(t->raw) / sizeof(int16_t)), SWITCH_RESAMPLE_QUALITY,
-									   channels) != SWITCH_STATUS_SUCCESS) {
+			status =
+				switch_resample_create(&t->resampler, frame.rate, (uint32_t)t->opt.rate,
+									   (uint32_t)(sizeof(t->raw) / sizeof(int16_t)), SWITCH_RESAMPLE_QUALITY, channels);
+			TAP_PROBE_ADD(&ctx->probe, create, create0);
+			if (status != SWITCH_STATUS_SUCCESS) {
 				t->resampler = NULL;
 				atomic_fetch_add(&tap_globals.format_errors, 1);
 				return 0;
@@ -209,7 +219,9 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 		samples = switch_resample_process(t->resampler, t->raw, samples);
 		pcm = t->resampler->to;
 	}
+	TAP_PROBE_T0(lock0);
 	pthread_mutex_lock(&t->mutex);
+	TAP_PROBE_ADD(&ctx->probe, lock, lock0);
 	/* Read outside the lock: a pause and resume in between would make it look like post-resume audio. */
 	ctx->stale = tap_capture_feed_at(&t->cap, ctx->gen, pcm, samples, push_frame, ctx) != 0;
 	pthread_mutex_unlock(&t->mutex);
@@ -229,13 +241,18 @@ static void media_time(uint64_t began)
 static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 {
 	uint64_t began = tap_mono_us();
-	push_ctx_t ctx = {t, 0, 0, 0};
+	push_ctx_t ctx;
 	switch_codec_implementation_t impl = {0};
 	int flush;
 
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.t = t;
 	/* finished: the receiver stopped the tap or it gave up; returning false prunes the bug */
 	if (atomic_load(&t->finished)) { return SWITCH_FALSE; }
+	TAP_PROBE_BEGIN(&ctx.probe);
+	TAP_PROBE_T0(lock0);
 	pthread_mutex_lock(&t->mutex);
+	TAP_PROBE_ADD(&ctx.probe, lock, lock0);
 	flush = t->flush_bug;
 	t->flush_bug = 0;
 	ctx.gen = tap_capture_gen(&t->cap);
@@ -267,10 +284,172 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 		switch_core_media_bug_flush(bug);
 		if (t->resampler) { switch_resample_destroy(&t->resampler); }
 	}
+	TAP_PROBE_T0(wake0);
 	if (ctx.pushed) { tap_ws_wake(t); }
+	TAP_PROBE_ADD(&ctx.probe, wake, wake0);
+	TAP_PROBE_END(&ctx.probe);
 	media_time(began);
 	return SWITCH_TRUE;
 }
+
+#ifdef TAP_PROBE
+#include <sys/resource.h>
+#ifndef RUSAGE_THREAD
+#define RUSAGE_THREAD 1 /* Linux; glibc only names it under _GNU_SOURCE */
+#endif
+
+/* Test builds only. Guarded by tap_probe_mutex. */
+static pthread_mutex_t tap_probe_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+	uint64_t calls, over_1ms, over_10ms, over_50ms;
+	tap_probe_t worst; /* the slowest callback, split up */
+	tap_probe_t slow;  /* sums over the callbacks above 5 ms */
+	uint64_t slow_calls;
+} tap_probe_stats[2]; /* 0: taps, 1: the do-nothing control bug */
+
+static uint64_t thread_cpu_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+/* Time this thread spent runnable but not running, µs (second field, ns). */
+static uint64_t runq_us(void)
+{
+	unsigned long long run = 0, wait = 0;
+	FILE *f = fopen("/proc/thread-self/schedstat", "r");
+
+	if (f) {
+		if (fscanf(f, "%llu %llu", &run, &wait) != 2) { wait = 0; }
+		fclose(f);
+	}
+	return wait / 1000u;
+}
+
+void tap_probe_begin(tap_probe_ctx_t *p)
+{
+	struct rusage ru;
+
+	memset(p, 0, sizeof(*p));
+	getrusage(RUSAGE_THREAD, &ru);
+	p->v0 = (uint64_t)ru.ru_nvcsw;
+	p->iv0 = (uint64_t)ru.ru_nivcsw;
+	p->runq0 = runq_us();
+	p->cpu0 = thread_cpu_us();
+	p->wall0 = tap_mono_us();
+}
+
+void tap_probe_end(tap_probe_ctx_t *p, int control)
+{
+	struct rusage ru;
+	tap_probe_t *a = &p->acc;
+
+	a->wall = tap_mono_us() - p->wall0;
+	a->cpu = thread_cpu_us() - p->cpu0;
+	a->runq = runq_us() - p->runq0;
+	getrusage(RUSAGE_THREAD, &ru);
+	a->vcsw = (uint64_t)ru.ru_nvcsw - p->v0;
+	a->ivcsw = (uint64_t)ru.ru_nivcsw - p->iv0;
+	pthread_mutex_lock(&tap_probe_mutex);
+	tap_probe_stats[control].calls++;
+	tap_probe_stats[control].over_1ms += a->wall > 1000;
+	tap_probe_stats[control].over_10ms += a->wall > 10000;
+	tap_probe_stats[control].over_50ms += a->wall > 50000;
+	if (a->wall > tap_probe_stats[control].worst.wall) { tap_probe_stats[control].worst = *a; }
+	if (a->wall > 5000) {
+		tap_probe_t *s = &tap_probe_stats[control].slow;
+
+		tap_probe_stats[control].slow_calls++;
+		s->wall += a->wall, s->cpu += a->cpu, s->runq += a->runq, s->vcsw += a->vcsw, s->ivcsw += a->ivcsw;
+		s->lock += a->lock, s->read += a->read, s->create += a->create, s->wake += a->wake;
+	}
+	pthread_mutex_unlock(&tap_probe_mutex);
+}
+
+static cJSON *probe_obj(const tap_probe_t *p)
+{
+	cJSON *o = cJSON_CreateObject();
+
+	cJSON_AddNumberToObject(o, "wall_us", (double)p->wall);
+	cJSON_AddNumberToObject(o, "cpu_us", (double)p->cpu);
+	cJSON_AddNumberToObject(o, "runq_us", (double)p->runq);
+	cJSON_AddNumberToObject(o, "voluntary_switches", (double)p->vcsw);
+	cJSON_AddNumberToObject(o, "involuntary_switches", (double)p->ivcsw);
+	cJSON_AddNumberToObject(o, "lock_us", (double)p->lock);
+	cJSON_AddNumberToObject(o, "bug_read_us", (double)p->read);
+	cJSON_AddNumberToObject(o, "resampler_create_us", (double)p->create);
+	cJSON_AddNumberToObject(o, "wake_us", (double)p->wake);
+	return o;
+}
+
+char *tap_probe_json(void)
+{
+	cJSON *o = cJSON_CreateObject();
+	char *out;
+	int i;
+
+	pthread_mutex_lock(&tap_probe_mutex);
+	for (i = 0; i < 2; i++) {
+		cJSON *k = cJSON_AddObjectToObject(o, i ? "control" : "tap");
+
+		cJSON_AddNumberToObject(k, "calls", (double)tap_probe_stats[i].calls);
+		cJSON_AddNumberToObject(k, "over_1ms", (double)tap_probe_stats[i].over_1ms);
+		cJSON_AddNumberToObject(k, "over_10ms", (double)tap_probe_stats[i].over_10ms);
+		cJSON_AddNumberToObject(k, "over_50ms", (double)tap_probe_stats[i].over_50ms);
+		cJSON_AddNumberToObject(k, "slow_calls", (double)tap_probe_stats[i].slow_calls);
+		cJSON_AddItemToObject(k, "worst", probe_obj(&tap_probe_stats[i].worst));
+		cJSON_AddItemToObject(k, "slow_sum", probe_obj(&tap_probe_stats[i].slow));
+	}
+	pthread_mutex_unlock(&tap_probe_mutex);
+	out = cJSON_PrintUnformatted(o);
+	cJSON_Delete(o);
+	return out;
+}
+
+/* The control: a bug that reads the same frames and throws them away. */
+static switch_bool_t control_callback(switch_media_bug_t *bug, void *user_data, switch_abc_type_t type)
+{
+	int16_t data[SWITCH_RECOMMENDED_BUFFER_SIZE];
+	switch_frame_t frame = {0};
+	tap_probe_ctx_t p;
+	int first = 1;
+
+	if (type != SWITCH_ABC_TYPE_READ_PING) { return SWITCH_TRUE; }
+	tap_probe_begin(&p);
+	frame.data = data;
+	frame.buflen = sizeof(data) / 2;
+	for (;;) {
+		TAP_PROBE_T0(read0);
+		switch_status_t status = switch_core_media_bug_read(bug, &frame, first ? SWITCH_FALSE : SWITCH_TRUE);
+
+		TAP_PROBE_ADD(&p, read, read0);
+		if (status != SWITCH_STATUS_SUCCESS || !frame.datalen) { break; }
+		first = 0;
+	}
+	tap_probe_end(&p, 1);
+	return SWITCH_TRUE;
+}
+
+static void probe_control(const char *uuid, switch_stream_handle_t *stream)
+{
+	switch_core_session_t *session = switch_core_session_locate(uuid);
+	switch_media_bug_t *bug = NULL;
+
+	if (!session) {
+		stream->write_function(stream, "-ERR no such channel\n");
+		return;
+	}
+	stream->write_function(
+		stream, switch_core_media_bug_add(session, "audio_tap_probe", NULL, control_callback, NULL, 0,
+										  SMBF_READ_STREAM | SMBF_WRITE_STREAM | SMBF_READ_PING | SMBF_STEREO,
+										  &bug) == SWITCH_STATUS_SUCCESS
+					? "+OK\n"
+					: "-ERR\n");
+	switch_core_session_rwunlock(session);
+}
+#endif
 
 /* Runs once, on any thread, after the last media callback (the core holds the bug list write lock). */
 static void bug_close(tap_t *t)
@@ -621,6 +800,15 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "media_calls", (double)atomic_load(&g->media_calls));
 	cJSON_AddNumberToObject(o, "media_us_total", (double)atomic_load(&g->media_us_total));
 	cJSON_AddNumberToObject(o, "media_us_max", (double)atomic_load(&g->media_us_max));
+#ifdef TAP_PROBE
+	{
+		char *probe = tap_probe_json();
+		cJSON *p = probe ? cJSON_Parse(probe) : NULL;
+
+		if (p) { cJSON_AddItemToObject(o, "probe", p); }
+		switch_safe_free(probe);
+	}
+#endif
 	out = cJSON_PrintUnformatted(o);
 	cJSON_Delete(o);
 	return out;
@@ -916,6 +1104,10 @@ SWITCH_STANDARD_API(audio_tap_api)
 		} else {
 			stream->write_function(stream, "-ERR %s\n", err);
 		}
+#ifdef TAP_PROBE
+	} else if (first && verb && !strcmp(verb, "probe_control")) {
+		probe_control(first, stream);
+#endif
 	} else if (first && verb && strlen(first) <= TAP_UUID_MAX) {
 		tap_cmd(first, verb, p, stream);
 	} else {

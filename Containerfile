@@ -57,6 +57,8 @@ RUN --mount=type=tmpfs,target=/usr/src \
 # unused, and they add a default vhost. Async DNS stays off: in this release lws_create_context writes
 # through a freed wsi when it sets up the resolver (valgrind, lws_create_adopt_udp), so lookups block the
 # service thread. Same hardening as the module itself.
+# Extra lws cmake options, for experiments only (make adns-check); empty for every image that ships.
+ARG LWS_EXTRA_CMAKE=
 RUN --mount=type=tmpfs,target=/usr/src \
     : "${LWS_VERSION:?build with make}" "${LWS_COMMIT:?build with make}" \
  && git ls-remote https://github.com/warmcat/libwebsockets "refs/tags/$LWS_VERSION" "refs/tags/$LWS_VERSION^{}" \
@@ -65,7 +67,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && { { cmake -S /usr/src/lws -B /usr/src/lws/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
           -DLWS_WITH_SSL=ON -DLWS_IPV6=ON -DLWS_WITHOUT_EXTENSIONS=ON -DLWS_WITH_STATIC=OFF \
           -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITH_MINIMAL_EXAMPLES=OFF -DLWS_WITHOUT_SERVER=ON -DLWS_WITH_HTTP2=OFF \
-          -DLWS_WITH_HTTP_DIGEST_AUTH=OFF -DLWS_WITH_SECURE_STREAMS=OFF \
+          -DLWS_WITH_HTTP_DIGEST_AUTH=OFF -DLWS_WITH_SECURE_STREAMS=OFF $LWS_EXTRA_CMAKE \
           -DCMAKE_C_FLAGS="-fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Werror=format-security" \
           -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
         && cmake --build /usr/src/lws/build -j"$(nproc)" && cmake --install /usr/src/lws/build; } >/usr/src/build.log 2>&1 \
@@ -139,7 +141,9 @@ USER root
 WORKDIR /src
 COPY Makefile versions.env *.c *.h ./
 COPY mk mk/
-RUN make && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
+# Empty for release images. make probe sets -DTAP_PROBE for a timing build.
+ARG TAP_EXTRA_CFLAGS=
+RUN make TAP_EXTRA_CFLAGS="$TAP_EXTRA_CFLAGS" && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
 
 FROM ${DEBIAN} AS runtime
 RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
