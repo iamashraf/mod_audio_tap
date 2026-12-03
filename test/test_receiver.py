@@ -233,7 +233,7 @@ def test_named_taps_are_tracked_separately(receiver):
     with client(r) as ws:
         ws.send(start_msg(tap="a"))
         ws.send(frame(0))
-    assert run(r, start_msg(tap="b"))["violations"] == []
+    assert run(r, start_msg(tap="b"), stop_msg())["violations"] == []
 
 
 def test_pause_survives_reconnect(receiver):
@@ -253,7 +253,7 @@ def reconnect(r, second_start, *frames):
 
 
 def test_resume_after_reconnect(receiver):
-    conn = reconnect(receiver(), start_msg(resumed=True, last_seq=2), frame(5, flags=1))
+    conn = reconnect(receiver(), start_msg(resumed=True, last_seq=2), frame(5, flags=1), stop_msg())
     assert conn["violations"] == []
     assert (conn["resumed"], conn["claimed_last_seq"], conn["first_seq"]) == (True, 2, 5)
 
@@ -273,7 +273,22 @@ def test_restart_after_stop_needs_no_resume(receiver):
     with client(r) as ws:
         ws.send(start_msg())
         ws.send(stop_msg())
-    assert run(r, start_msg())["violations"] == []
+    assert run(r, start_msg(), stop_msg())["violations"] == []
+
+
+def test_normal_close_without_stop_is_a_violation(receiver):
+    assert "without stop" in violations(run(receiver(), start_msg()))
+
+
+def test_a_message_the_receiver_refuses_is_a_violation(receiver):
+    r = receiver()
+    with client(r) as ws:
+        ws.send(start_msg())
+        ws.send(bytes(70 * 1024))
+        with pytest.raises(ConnectionClosed):
+            ws.recv(timeout=10)
+    assert "1009" in violations(r.stop()["connections"][0])
+    assert r.code == 1
 
 
 def test_stop_without_close_1000_is_a_violation(receiver):
@@ -322,6 +337,7 @@ def test_good_bearer_from_a_file_is_accepted_and_never_printed(receiver, tmp_pat
     r = receiver("--token-file", str(tmp_path / "token"))
     with client(r, additional_headers={"Authorization": f"Bearer {TOKEN}"}) as ws:
         ws.send(start_msg())
+        ws.send(stop_msg())
     assert r.stop()["violations_total"] == 0
     assert TOKEN not in json.dumps(r.summary) + "".join(r.log)
 
@@ -465,6 +481,7 @@ def test_no_pong_keeps_reading(receiver):
         assert not ping_answered(ws, 1)
         for seq in range(1, 6):
             ws.send(frame(seq))
+        ws.send(stop_msg())
     conn = r.stop()["connections"][0]
     assert (conn["frames"], conn["faults"], conn["violations"]) == (6, ["no-pong"], [])
 

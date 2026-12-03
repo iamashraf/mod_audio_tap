@@ -301,10 +301,15 @@ class Connection:
         if self.wav:
             self.wav.writeframes(pcm)
 
-    def closed(self, close_code):
+    def closed(self, close_code, refused_code):
+        """refused_code: the receiver closed first because the client broke the WebSocket protocol."""
         self.close_code = close_code
-        if self.stop is not None and close_code != 1000:
+        if refused_code in (1002, 1007, 1009):
+            self.violate(f"receiver refused a message and closed with {refused_code}")
+        elif self.stop is not None and close_code != 1000:
             self.violate(f"closed with {close_code} after stop, expected 1000")
+        elif self.start is not None and self.stop is None and close_code == 1000 and refused_code is None:
+            self.violate("closed with 1000 without stop")
         self.finish()
 
     def finish(self):
@@ -424,7 +429,8 @@ class Receiver:
             pass
         finally:
             await ws.wait_closed()
-            connection.closed(ws.close_code)
+            sent, received_first = ws.protocol.close_sent, ws.protocol.close_rcvd_then_sent
+            connection.closed(ws.close_code, sent.code if sent and not received_first else None)
             self.closed_count += 1
             if self.closed_count == self.args.max_connections:
                 self.stopping.set()
