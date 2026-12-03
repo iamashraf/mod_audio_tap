@@ -1,6 +1,6 @@
 # Threat model
 
-This document says what mod_audio_tap protects, from whom, and what it leaves to you. It covers the module only. FreeSWITCH, the receiver and the test container image are out of scope.
+What mod_audio_tap protects, from whom, and what it leaves to you. It covers the module only: FreeSWITCH, the receiver and the test container image are out of scope.
 
 ## Assets
 
@@ -24,18 +24,17 @@ flowchart LR
 
 ## Who is trusted
 
-Anyone who can run `audio_tap`, edit the dialplan or set channel variables is trusted. They choose where call audio goes, and they can send it, with a per-start bearer, to any receiver. Anyone who can write the config or key files is trusted too.
+Anyone who can run `audio_tap`, edit the dialplan, set channel variables, or write the config or key files is trusted. They choose where call audio goes, and can send it with a per-start bearer to any receiver.
 
-A starter cannot redirect the config `auth-bearer`. It goes only to `default-url`'s scheme, host and port, with any path. If `default-url` is `ws://`, it travels in clear text.
+A starter cannot redirect the config `auth-bearer`. It goes only to `default-url`'s scheme, host and port. If `default-url` is `ws://`, it travels in clear text.
 
 ## Threats and mitigations
 
 ### Network attacker
 
-- TLS 1.2 or later, with certificate and host name checks that cannot be turned off.
-- `ws://` needs `allow-insecure`, and each such start logs a warning.
-- No redirects: a redirect is a failure, so a token never follows one.
-- The receiver must select the offered subprotocol, or the tap fails.
+- TLS as in the [README](README.md#tls-and-authentication): 1.2 or later, checks always on, `ws://` only with `allow-insecure`.
+- Redirects are not followed, so a token never follows one.
+- The receiver must select the offered subprotocol, or the attempt is refused and retried.
 
 ### Hostile receiver
 
@@ -45,34 +44,32 @@ A starter cannot redirect the config `auth-bearer`. It goes only to `default-url
 
 ### Slow or dead receiver
 
-- Each tap has a bounded buffer that drops the oldest audio first.
-- A ping timeout ends a silent connection.
-- Stop has a 2 s drain deadline and a 2 s close deadline.
-- Connection attempts are capped at 20 a minute per tap.
+- Each tap has a bounded buffer that drops the oldest audio first, and a ping timeout.
+- Stop has a 2 s drain deadline and a 2 s close deadline. Connection attempts are capped at 20 a minute per tap.
 - The media thread only copies audio; it never waits on the network.
 
 ### Secret exposure
 
-- Logs, events and `status` hide the URL query but show its path. Handshake headers are never logged.
+- Logs, events and `status` hide the URL query but show its path.
+- The module never logs handshake headers. It keeps libwebsockets logging at errors and warnings, because lower levels print the headers.
 - Option and config buffers that hold secrets are wiped when freed.
-- FreeSWITCH itself still exposes what passes through it. API arguments go to every ESL listener, dialplan arguments are logged, and channel variables reach events and CDRs.
+- FreeSWITCH still exposes API arguments, dialplan arguments and channel variables. This and the wiping exceptions are in [docs/LIMITS.md](docs/LIMITS.md#secrets).
 
 ### Hostile call input
 
-- Caller, callee and SIP Call-ID are cut to 255 bytes and sent as JSON strings with invalid UTF-8 replaced.
+- Caller, callee and SIP Call-ID are cut to 255 bytes and sent as JSON strings, with invalid UTF-8 replaced.
 - Header names, header values, URLs and tokens are checked before use. CR and LF can never reach a header.
 
 ### Pause as a privacy control
 
-- Audio and digits captured while paused are never sent.
+- Audio captured while paused is never sent.
+- DTMF events that arrive while paused are not sent. A digit pressed just before resume can arrive after it and be sent.
 - Frames captured just before the pause may still go out after it.
-- A digit pressed just before resume can be reported after it (seen in development).
 
 ## Not protected against
 
 - A trusted operator who sends audio to the wrong receiver.
-- A key file swapped between the permission check and its use, in a directory others can write.
-- The other limits in [docs/LIMITS.md](docs/LIMITS.md#secrets).
+- The limits in [docs/LIMITS.md](docs/LIMITS.md#secrets), such as a key file swapped after its permission check.
 
 ## Deployment checklist
 

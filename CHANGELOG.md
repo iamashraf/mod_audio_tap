@@ -1,7 +1,5 @@
 # Changelog
 
-All notable changes to mod_audio_tap.
-
 ## 0.1.0 (unreleased)
 
 ### Added
@@ -15,10 +13,4 @@ All notable changes to mod_audio_tap.
 - The `audio_tap` API command and dialplan application, `audio_tap::*` events, `status` and `stats`.
 - A test receiver, `test/receiver.py`.
 
-### Security
-
-See [THREAT_MODEL.md](THREAT_MODEL.md).
-
-### Known limits
-
-See [docs/LIMITS.md](docs/LIMITS.md).
+Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).
