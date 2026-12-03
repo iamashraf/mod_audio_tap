@@ -1,0 +1,23 @@
+/* Bounded drop-oldest ring of fixed-size audio frames. Not thread safe: caller locks.
+ * Never allocates; the caller owns the memory. */
+#ifndef TAP_BUFFER_H
+#define TAP_BUFFER_H
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct tap_buffer tap_buffer_t;
+
+/* Bytes needed, or 0 if either argument is 0 or the size overflows. */
+size_t tap_buffer_mem_size(size_t frame_bytes, size_t capacity);
+/* mem must be max_align_t aligned. NULL if mem_size is too small. */
+tap_buffer_t *tap_buffer_init(void *mem, size_t mem_size, size_t frame_bytes, size_t capacity);
+/* len must equal frame_bytes (else -1). Assigns the next seq. Returns 1 if the oldest frame
+ * was dropped (the next popped frame then carries TAP_FLAG_GAP), else 0. */
+int tap_buffer_push(tap_buffer_t *b, const void *pcm, size_t len, uint64_t ts_ms);
+/* out holds frame_bytes. Returns 1 if a frame was popped, 0 if empty. */
+int tap_buffer_pop(tap_buffer_t *b, void *out, uint32_t *seq, uint64_t *ts_ms, uint8_t *flags);
+/* Flag the next popped frame as following a gap (used after reconnect or resume). */
+void tap_buffer_mark_gap(tap_buffer_t *b);
+size_t tap_buffer_count(const tap_buffer_t *b);
+uint64_t tap_buffer_dropped(const tap_buffer_t *b);
+#endif

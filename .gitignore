@@ -1,0 +1,10 @@
+.worktrees/
+*.o
+*.so
+*.wav
+*.pem
+*.key
+*.crt
+__pycache__/
+build/
+corpus-tmp/
