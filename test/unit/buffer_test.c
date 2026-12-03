@@ -132,8 +132,51 @@ static void test_mark_gap(void)
 	free(mem);
 }
 
+static void test_mark_resume(void)
+{
+	void *mem;
+	tap_buffer_t *b = make(&mem, 2);
+	char out[FRAME];
+	uint32_t s;
+	uint64_t t;
+	uint8_t fl;
+
+	/* a frame queued before the pause goes out unflagged, the first one after it is flagged */
+	assert(push(b, 'a', 0) == 0);
+	tap_buffer_mark_resume(b);
+	assert(push(b, 'b', 900) == 0);
+	expect(b, 'a', 0, 0, 0);
+	expect(b, 'b', 1, 900, TAP_FLAG_GAP);
+	assert(push(b, 'c', 920) == 0);
+	expect(b, 'c', 2, 920, 0);
+
+	/* the mark waits for a push, an empty pop does not use it up */
+	tap_buffer_mark_resume(b);
+	assert(tap_buffer_pop(b, out, &s, &t, &fl) == 0);
+	assert(push(b, 'd', 1000) == 0);
+	expect(b, 'd', 3, 1000, TAP_FLAG_GAP);
+
+	/* the flagged frame is dropped: the next one out still says audio is missing */
+	tap_buffer_mark_resume(b);
+	assert(push(b, 'e', 2000) == 0);
+	assert(push(b, 'f', 2020) == 0);
+	assert(push(b, 'g', 2040) == 1);
+	expect(b, 'f', 5, 2020, TAP_FLAG_GAP);
+	expect(b, 'g', 6, 2040, 0);
+
+	/* both marks at once: one on the next popped, one on the next pushed */
+	assert(push(b, 'h', 3000) == 0);
+	tap_buffer_mark_gap(b);
+	tap_buffer_mark_resume(b);
+	assert(push(b, 'i', 3020) == 0);
+	expect(b, 'h', 7, 3000, TAP_FLAG_GAP);
+	expect(b, 'i', 8, 3020, TAP_FLAG_GAP);
+	free(mem);
+}
+
 int main(void)
 {
+	test_mark_resume();
 	test_sizes();
 	test_fifo_wrap_drop();
 	test_mark_gap();

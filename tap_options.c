@@ -60,7 +60,10 @@ static int made_of(const char *s, size_t max, const char *chars)
 	return len >= 1 && len <= max && strspn(s, chars) == len;
 }
 
-/* cJSON holds its own copies of tokens and header values, and frees them without wiping. */
+/* cJSON holds its own copies of tokens and header values, and frees them without wiping.
+ * shortcut: only a tree that parsed can be wiped. When the text is refused (bad JSON, not an object),
+ * cJSON has already freed what it built, token included. Wiping that needs wiping allocator hooks,
+ * which are process wide and belong to FreeSWITCH. The caller's input is not wiped either. */
 static void wipe_tree(cJSON *item)
 {
 	for (; item; item = item->next) {
@@ -70,8 +73,20 @@ static void wipe_tree(cJSON *item)
 	}
 }
 
-/* Recursion is bounded by TAP_JSON_DEPTH_MAX. */
-static int numbers_survive(const cJSON *item)
+/* An earlier member of obj has the same key. Quadratic, bounded by TAP_OPTIONS_MAX. */
+static int repeated_key(const cJSON *obj, const cJSON *item)
+{
+	const cJSON *earlier;
+
+	for (earlier = obj->child; earlier != item; earlier = earlier->next) {
+		if (!strcmp(earlier->string, item->string)) { return 1; }
+	}
+	return 0;
+}
+
+/* Metadata is sent on as it came: no number may be rounded and no key may appear twice.
+ * Recursion is bounded by TAP_JSON_DEPTH_MAX. */
+static int metadata_survives(const cJSON *item)
 {
 	const cJSON *child;
 
@@ -81,15 +96,23 @@ static int numbers_survive(const cJSON *item)
 	}
 	cJSON_ArrayForEach(child, item)
 	{
-		if (!numbers_survive(child)) { return 0; }
+		if ((cJSON_IsObject(item) && repeated_key(item, child)) || !metadata_survives(child)) { return 0; }
 	}
 	return 1;
 }
 
+/* Headers the handshake sets itself, or that change how a server or proxy reads it. */
+static const char *const reserved_headers[] = {
+	"Host", "Authorization", "Upgrade", "Connection", "Content-Length", "Transfer-Encoding", "Origin", "TE", "Expect"};
+
 static int reserved_header(const char *name)
 {
-	return !strcasecmp(name, "Host") || !strcasecmp(name, "Authorization") || !strcasecmp(name, "Upgrade") ||
-		   !strcasecmp(name, "Connection") || !strncasecmp(name, "Sec-WebSocket-", strlen("Sec-WebSocket-"));
+	size_t i;
+
+	for (i = 0; i < sizeof(reserved_headers) / sizeof(*reserved_headers); i++) {
+		if (!strcasecmp(name, reserved_headers[i])) { return 1; }
+	}
+	return !strncasecmp(name, "Sec-WebSocket-", strlen("Sec-WebSocket-"));
 }
 
 static const char *parse_headers(const cJSON *obj, tap_options_t *o)
@@ -172,8 +195,8 @@ static const char *parse_field(const cJSON *item, tap_options_t *o)
 		}
 		o->subprotocol_set = 1;
 	} else if (!strcmp(key, "metadata")) {
-		if (!cJSON_IsObject(item) || !numbers_survive(item)) {
-			return "metadata must be an object with numbers below 2^53";
+		if (!cJSON_IsObject(item) || !metadata_survives(item)) {
+			return "metadata must be an object with unique keys and numbers below 2^53";
 		}
 		o->metadata_json = cJSON_PrintUnformatted(item);
 		if (!o->metadata_json) { return "out of memory"; }
@@ -190,14 +213,12 @@ static const char *parse_field(const cJSON *item, tap_options_t *o)
 /* Returns NULL or why the object was refused. */
 static const char *parse_object(const cJSON *obj, tap_options_t *o)
 {
-	const cJSON *item, *earlier;
+	const cJSON *item;
 
 	cJSON_ArrayForEach(item, obj)
 	{
 		/* a repeated field is ambiguous */
-		for (earlier = obj->child; earlier != item; earlier = earlier->next) {
-			if (!strcmp(earlier->string, item->string)) { return "duplicate field"; }
-		}
+		if (repeated_key(obj, item)) { return "duplicate field"; }
 		const char *why = parse_field(item, o);
 		if (why) { return why; }
 	}
@@ -245,6 +266,18 @@ void tap_options_free(tap_options_t *o)
 	explicit_bzero(o, sizeof(*o));
 }
 
+/* Dot separated labels, none empty and none made of hyphens alone. */
+static int labels_ok(const char *host)
+{
+	for (;;) {
+		size_t n = strcspn(host, ".");
+
+		if (strspn(host, "-") >= n) { return 0; } /* also true when n is 0 */
+		if (!host[n]) { return 1; }
+		host += n + 1;
+	}
+}
+
 /* host[:port] with no userinfo, n bytes. port is left alone when absent. */
 static int parse_authority(const char *a, size_t n, char host[256], int *port)
 {
@@ -268,7 +301,7 @@ static int parse_authority(const char *a, size_t n, char host[256], int *port)
 		if (hlen == 0 || hlen >= 256) { return -1; }
 		memcpy(host, a, hlen);
 		host[hlen] = '\0';
-		if (strspn(host, HOST_CHARS) != hlen) { return -1; }
+		if (strspn(host, HOST_CHARS) != hlen || !labels_ok(host)) { return -1; }
 		rest = a + hlen;
 	}
 
@@ -351,8 +384,9 @@ void tap_url_redact(const char *url, char *out, size_t outlen)
 			host = at + 1;
 		}
 		/* A later '@' is fine in a path, but it is also what a password holding / ? or # looks like.
-		 * Only trust it when what precedes is a real host and port. */
-		if (strchr(p, '@') && parse_authority(host, auth, name, &port)) {
+		 * Only trust it when what precedes is a real host with no port: "user:123" looks like both. */
+		port = 0;
+		if (strchr(p, '@') && (parse_authority(host, auth, name, &port) || port)) {
 			(void)snprintf(out, outlen, "%.*s...", (int)scheme, url);
 			return;
 		}

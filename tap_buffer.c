@@ -24,6 +24,7 @@
 typedef struct {
 	uint64_t ts_ms;
 	uint32_t seq;
+	uint8_t resumed; /* first frame pushed after a resume */
 	unsigned char data[];
 } slot_t;
 
@@ -34,6 +35,7 @@ struct tap_buffer {
 	uint64_t dropped;
 	uint32_t next_seq; /* wraps with the wire field */
 	int gap;		   /* one mark is enough: audio is only ever lost before the oldest frame */
+	int resume;		   /* flag the next push */
 	_Alignas(max_align_t) unsigned char slots[];
 };
 
@@ -87,6 +89,8 @@ int tap_buffer_push(tap_buffer_t *b, const void *pcm, size_t len, uint64_t ts_ms
 	s = slot_at(b, (b->head + b->count) % b->capacity);
 	s->ts_ms = ts_ms;
 	s->seq = b->next_seq++;
+	s->resumed = b->resume != 0;
+	b->resume = 0;
 	memcpy(s->data, pcm, len);
 	b->count++;
 	return dropped;
@@ -101,7 +105,7 @@ int tap_buffer_pop(tap_buffer_t *b, void *out, uint32_t *seq, uint64_t *ts_ms, u
 	memcpy(out, s->data, b->frame_bytes);
 	*seq = s->seq;
 	*ts_ms = s->ts_ms;
-	*flags = b->gap ? TAP_FLAG_GAP : 0;
+	*flags = b->gap || s->resumed ? TAP_FLAG_GAP : 0;
 	b->gap = 0;
 	b->head = (b->head + 1) % b->capacity;
 	b->count--;
@@ -109,6 +113,8 @@ int tap_buffer_pop(tap_buffer_t *b, void *out, uint32_t *seq, uint64_t *ts_ms, u
 }
 
 void tap_buffer_mark_gap(tap_buffer_t *b) { b->gap = 1; }
+
+void tap_buffer_mark_resume(tap_buffer_t *b) { b->resume = 1; }
 
 size_t tap_buffer_count(const tap_buffer_t *b) { return b->count; }
 

@@ -36,11 +36,16 @@ All are JSON objects with `type`.
 
 ## Gaps and reconnects
 - `seq` is assigned per captured frame, so dropped frames leave holes. A hole of k means k * 20 ms of lost audio.
-- Audio captured while paused is never buffered or sent, and gets no `seq`. `ts_ms` keeps running, so the first frame after a pause shows the jump. Frames captured before the pause may still be in flight.
+- Audio captured while paused is never buffered or sent, and gets no `seq`. `ts_ms` keeps running. Frames captured before the pause may still be in flight.
+- The first frame captured after `resume` has flag bit 0 set. If that frame is dropped, the next one sent carries the flag.
 - After reconnect, `start` has `resumed:true` and `last_seq` = last seq written to the previous connection (null if none). The first audio frame has flag bit 0 set.
 
 ## Server messages
 Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with a string `type` is surfaced as an event and never acted on. Binary frames are rejected and logged once.
+
+Limits on a server message. One that breaks them is invalid and ignored:
+- UTF-8, no longer than the configured maximum, no `\u0000`, nesting of at most 32.
+- Number literals of at most 63 characters, also in unknown members. FreeSWITCH's JSON parser cannot read longer ones.
 
 ## audio.drachtio.org compatibility
 One text frame holding the metadata JSON object, then binary frames of raw L16 PCM without header. No events or resume.

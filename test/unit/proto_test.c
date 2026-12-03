@@ -188,6 +188,18 @@ static void test_server(void)
 	assert(srv("{\"type\":\"stop\",\"reason\":\"ab\\u00e9\"}", r, 4) == TAP_SRV_STOP && !strcmp(r, "ab"));
 	assert(srv("{\"type\":\"stop\",\"reason\":\"abcdef\"}", r, 4) == TAP_SRV_STOP && !strcmp(r, "abc"));
 	assert(srv("{\"type\":\"stop\",\"reason\":\"abc\"}", NULL, 0) == TAP_SRV_STOP);
+	/* C1 controls, line separators and bidi controls could rewrite how a log line reads */
+	assert(srv("{\"type\":\"stop\",\"reason\":\"a\\u0080\\u0085\\u009fb\\u061c\\u200e\\u200f\\u2028\\u2029"
+			   "\\u202a\\u202e\\u2066\\u2069c\"}",
+			   r, sizeof(r)) == TAP_SRV_STOP &&
+		   !strcmp(r, "a???b?????????c"));
+	/* their neighbours stay: NBSP, ZWJ, U+2027, U+202F, U+2065, U+206A */
+	assert(srv("{\"type\":\"stop\",\"reason\":\"\\u00a0\\u200d\\u2027\\u202f\"}", r, sizeof(r)) == TAP_SRV_STOP &&
+		   !strcmp(r, "\xc2\xa0\xe2\x80\x8d\xe2\x80\xa7\xe2\x80\xaf"));
+	assert(srv("{\"type\":\"stop\",\"reason\":\"\\u2065\\u206a\"}", r, sizeof(r)) == TAP_SRV_STOP &&
+		   !strcmp(r, "\xe2\x81\xa5\xe2\x81\xaa"));
+	/* a replaced character takes one byte, so more of the reason fits */
+	assert(srv("{\"type\":\"stop\",\"reason\":\"\\u202e\\u202eab\"}", r, 4) == TAP_SRV_STOP && !strcmp(r, "??a"));
 
 	assert(srv("", r, sizeof(r)) == TAP_SRV_INVALID);
 	assert(srv("null", r, sizeof(r)) == TAP_SRV_INVALID);
@@ -207,6 +219,16 @@ static void test_server(void)
 	assert(srv("{\"type\":\"a\\\\u0000\"}", r, sizeof(r)) == TAP_SRV_OTHER);
 	/* brackets inside strings do not count as nesting */
 	assert(srv("{\"type\":\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\\\"{\"}", r, sizeof(r)) == TAP_SRV_OTHER);
+
+	/* A limit of FreeSWITCH's cJSON 1.7.12, stated in docs/PROTOCOL.md: it reads at most 63 characters
+	 * of a number, and what is left over makes the message invalid, even in a member that is ignored.
+	 * Newer releases read the whole number. */
+	for (i = 63; i <= 64; i++) {
+		int cut = i > 63 && CJSON_VERSION_MAJOR == 1 && CJSON_VERSION_MINOR == 7 && CJSON_VERSION_PATCH <= 12;
+
+		(void)snprintf(deep, sizeof(deep), "{\"type\":\"x\",\"n\":1%0*d}", (int)i - 1, 0);
+		assert(srv(deep, r, sizeof(r)) == (cut ? TAP_SRV_INVALID : TAP_SRV_OTHER));
+	}
 
 	/* nesting is capped: the parser is recursive and runs on a service thread */
 	i = (size_t)snprintf(deep, sizeof(deep), "{\"type\":\"x\",\"a\":");

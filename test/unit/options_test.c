@@ -116,6 +116,13 @@ static void test_rejects(void)
 	bad("{\"metadata\":{\"a\":[{\"b\":-1e300}]}}");
 	bad("{\"metadata\":{\"a\":1e999}}");
 	bad("{\"metadata\":{\"a\":\"\xff\"}}");
+	/* receivers disagree on which of two equal keys wins */
+	bad("{\"metadata\":{\"a\":1,\"a\":2}}");
+	bad("{\"metadata\":{\"x\":{\"a\":1,\"b\":2,\"a\":3}}}");
+	bad("{\"metadata\":{\"x\":[1,[{\"a\":null,\"a\":null}]]}}");
+	bad("{\"metadata\":{\"a\":1,\"\\u0061\":2}}");
+	/* the same key in different objects, or differing in case, is not a duplicate */
+	assert(parse("{\"metadata\":{\"a\":{\"a\":1},\"A\":[{\"a\":1},{\"a\":2}]}}") == 0);
 	bad("{\"headers\":[]}");
 	bad("{\"headers\":{\"X\":1}}");
 	bad("{\"headers\":{\"\":\"v\"}}");
@@ -133,6 +140,12 @@ static void test_rejects(void)
 	bad("{\"headers\":{\"Connection\":\"v\"}}");
 	bad("{\"headers\":{\"sec-websocket-key\":\"v\"}}");
 	bad("{\"headers\":{\"Sec-WebSocket-\":\"v\"}}");
+	/* framing and origin headers would change how a server or proxy reads the handshake */
+	bad("{\"headers\":{\"content-length\":\"4\"}}");
+	bad("{\"headers\":{\"Transfer-Encoding\":\"chunked\"}}");
+	bad("{\"headers\":{\"ORIGIN\":\"v\"}}");
+	bad("{\"headers\":{\"te\":\"trailers\"}}");
+	bad("{\"headers\":{\"Expect\":\"100-continue\"}}");
 	bad("{\"headers\":{\"X\":\"1\",\"x\":\"2\"}}");
 	bad("{\"auth\":\"t\"}");
 	bad("{\"auth\":{\"bearer\":\"\"}}");
@@ -279,6 +292,17 @@ static void test_url(void)
 	}
 	assert(url(NULL) == -1);
 
+	/* no empty label (a trailing dot makes one) and none made of hyphens alone */
+	const char *bad_hosts[] = {"ws://./", "ws://../", "ws://.h/",	 "ws://h./",	   "ws://a..b/",
+							   "ws://-/", "ws://--/", "ws://a.-.b/", "ws://-.com:80/", "wss://a.--/"};
+	for (i = 0; i < sizeof(bad_hosts) / sizeof(*bad_hosts); i++) {
+		if (url(bad_hosts[i]) != -1) {
+			fprintf(stderr, "accepted: %s\n", bad_hosts[i]);
+			assert(0);
+		}
+	}
+	assert(url("ws://a-.b/") == 0 && url("ws://x--y.z_/") == 0);
+
 	/* host buffer: 255 fits, 256 does not */
 	memcpy(long_url, "ws://", 5);
 	memset(long_url + 5, 'h', 256);
@@ -327,6 +351,15 @@ static void test_redact(void)
 	redact("ws://u:SEC/RET@h/", "ws://...");
 	redact("ws://u:SEC?RET@h/", "ws://...");
 	redact("ws://u:SEC#RET@h/", "ws://...");
+	/* a password of digits looks like a port, so a port followed by a later @ is hidden too */
+	redact("ws://u:123?SECRET@h/", "ws://...");
+	redact("ws://u:123/SECRET@h/", "ws://...");
+	redact("ws://u:123#SECRET@h/", "ws://...");
+	redact("ws://u:80?SECRET@h/", "ws://...");
+	redact("ws://a@u:12?SECRET@h/", "ws://...");
+	redact("ws://[::1]:9/a@b", "ws://...");
+	redact("ws://[::1]/a@b", "ws://[::1]/a@b");
+	redact("ws://h:9/p", "ws://h:9/p");
 	redact("u:SECRET@h", "...");
 	redact("ws:/u:SECRET@h", "...");
 	redact("u:SECRET@ws://h", "...");

@@ -18,42 +18,75 @@ core-image:
 unit: core-image
 	$(CORE_RUN) unit-in
 
-# Each test links only the source it covers. AddressSanitizer includes LeakSanitizer.
+# CJSON=system uses Debian's libcjson. CJSON=fs compiles FreeSWITCH's bundled copy, instrumented,
+# which is what the module links.
+CJSON ?= system
+CJSON_INC_fs := -I/opt/fscjson
+CJSON_LINK_system := -lcjson
+CJSON_LINK_fs = $(CJSON_OBJ) -lm
+CJSON_INC = $(CJSON_INC_$(CJSON))
+CJSON_LINK = $(CJSON_LINK_$(CJSON))
+# $(call build_cjson,extra flags): nothing to build for the system library.
+build_cjson = $(if $(filter fs,$(CJSON)),clang -g -O1 $(CORE_SAN) $(1) -I/opt/fscjson -c /opt/fscjson/cJSON.c -o $(CJSON_OBJ))
+
+# Both cJSON builds, then ThreadSanitizer on the buffer. AddressSanitizer includes LeakSanitizer.
 unit-in: export ASAN_OPTIONS = detect_leaks=1
 unit-in:
-	@for name in $(CORE_TESTS); do \
-		clang $(CORE_CFLAGS) $(CORE_SAN) test/unit/$${name}_test.c tap_$${name}.c -lcjson -o build/$${name}_test \
-		&& build/$${name}_test || exit 1; \
-	done
-	clang $(CORE_CFLAGS) $(CORE_SAN) -Wl,--wrap=malloc,--wrap=strdup test/unit/oom_test.c tap_proto.c tap_options.c \
-		-lcjson -o build/oom_test
-	build/oom_test
+	$(MAKE) -f mk/core.mk unit-pass CJSON=system
+	$(MAKE) -f mk/core.mk unit-pass CJSON=fs
 	clang $(CORE_CFLAGS) -fsanitize=thread test/unit/buffer_tsan.c tap_buffer.c -lpthread -o build/buffer_tsan
 	TSAN_OPTIONS=halt_on_error=1 build/buffer_tsan
 
+# Each test links only the source it covers.
+unit-pass: CJSON_OBJ = build/unit-cjson.o
+unit-pass:
+	@echo "== unit tests, cJSON: $(CJSON)"
+	$(call build_cjson)
+	@for name in $(CORE_TESTS); do \
+		clang $(CORE_CFLAGS) $(CJSON_INC) $(CORE_SAN) test/unit/$${name}_test.c tap_$${name}.c $(CJSON_LINK) \
+			-o build/$${name}_test_$(CJSON) && build/$${name}_test_$(CJSON) || exit 1; \
+	done
+	clang $(CORE_CFLAGS) $(CJSON_INC) $(CORE_SAN) -Wl,--wrap=malloc,--wrap=strdup test/unit/oom_test.c tap_proto.c \
+		tap_options.c $(CJSON_LINK) -o build/oom_test_$(CJSON)
+	build/oom_test_$(CJSON)
+
 CORE_TESTS := proto buffer options
 
-.PHONY: core-image unit unit-in
+.PHONY: core-image unit unit-in unit-pass
 
-# One container per parser, so `make -j3 fuzz` runs them side by side.
+# One container per target, so `make -j5 fuzz` runs them side by side.
 FUZZ_SRC_hdr := tap_proto.c
 FUZZ_SRC_options := tap_options.c
 FUZZ_SRC_server := tap_proto.c
 FUZZ_LEN_hdr := 64
 FUZZ_LEN_options := 20000
 FUZZ_LEN_server := 8192
+# The header decoder never reaches cJSON, so it has no FreeSWITCH variant.
+FUZZ_FS := fuzz-options-fs fuzz-server-fs
 
-fuzz: fuzz-hdr fuzz-options fuzz-server
+fuzz: fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS)
+
+# Only the checks against FreeSWITCH's cJSON.
+fscjson: unit-fs $(FUZZ_FS)
+
+unit-fs: core-image
+	$(CORE_RUN) unit-pass CJSON=fs
 
 fuzz-hdr fuzz-options fuzz-server: fuzz-%: core-image
 	$(CORE_RUN) fuzz-in-$* FUZZ_TIME=$(FUZZ_TIME)
 
+$(FUZZ_FS): fuzz-%-fs: core-image
+	$(CORE_RUN) fuzz-in-$* CJSON=fs FUZZ_TIME=$(FUZZ_TIME)
+
 # New inputs go to build/, the committed seeds are only read.
+fuzz-in-%: CJSON_OBJ = build/fuzz-cjson-$*.o
 fuzz-in-%:
-	@mkdir -p build/corpus-tmp/$*
-	clang $(CORE_CFLAGS) $(CORE_SAN) -fsanitize=fuzzer test/fuzz/$*_fuzz.c $(FUZZ_SRC_$*) -lcjson -o build/$*_fuzz
-	build/$*_fuzz -max_total_time=$(FUZZ_TIME) -max_len=$(FUZZ_LEN_$*) -timeout=10 -print_final_stats=1 \
-		-artifact_prefix=build/$*- build/corpus-tmp/$* test/fuzz/corpus/$*
+	@mkdir -p build/corpus-tmp/$*-$(CJSON)
+	$(call build_cjson,-fsanitize=fuzzer-no-link)
+	clang $(CORE_CFLAGS) $(CJSON_INC) $(CORE_SAN) -fsanitize=fuzzer test/fuzz/$*_fuzz.c $(FUZZ_SRC_$*) $(CJSON_LINK) \
+		-o build/$*_fuzz_$(CJSON)
+	build/$*_fuzz_$(CJSON) -max_total_time=$(FUZZ_TIME) -max_len=$(FUZZ_LEN_$*) -timeout=10 -print_final_stats=1 \
+		-artifact_prefix=build/$*-$(CJSON)- build/corpus-tmp/$*-$(CJSON) test/fuzz/corpus/$*
 
 lint: core-image
 	$(CORE_RUN) lint-in
@@ -89,7 +122,7 @@ lint-in:
 	cppcheck --quiet --error-exitcode=1 --enable=warning,style,performance,portability --inline-suppr \
 		--check-level=exhaustive --suppress=missingIncludeSystem -DTAP_STANDALONE -I. $(CORE_SRC)
 
-.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server lint lint-in format
+.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format
 
 # The private header is not in the root Makefile's HDR list.
 mod_audio_tap.so: tap_text.h

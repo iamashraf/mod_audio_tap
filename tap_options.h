@@ -54,8 +54,9 @@ typedef struct {
 } tap_options_t;
 
 /* json may be NULL/empty (defaults). Unknown fields, wrong types and out-of-range values fail.
- * Header names that collide with Host, Authorization, Upgrade, Connection or Sec-WebSocket-*
- * fail. 0 on success; -1 with a reason in err (never containing secret values). */
+ * Header names that collide with Host, Authorization, Upgrade, Connection, Content-Length,
+ * Transfer-Encoding, Origin, TE, Expect or Sec-WebSocket-* fail, in any case. So do duplicate keys
+ * at any depth. 0 on success; -1 with a reason in err (never containing secret values). */
 /* out is overwritten, not freed first: free a used one before parsing into it again. */
 int tap_options_parse(const char *json, tap_options_t *out, char *err, size_t errlen);
 /* Frees owned memory and wipes secrets. Safe after a failed parse. */

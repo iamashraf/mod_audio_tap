@@ -3,5 +3,16 @@ FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       clang clang-format clang-tidy libclang-rt-dev llvm cppcheck gcc libc6-dev make libcjson-dev
+# The module links FreeSWITCH's bundled cJSON, so the checks also build against that source.
+# FS_COMMIT is the commit of FS_VERSION in versions.env.
+ARG FS_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
+ADD --chmod=644 https://raw.githubusercontent.com/signalwire/freeswitch/${FS_COMMIT}/src/cJSON.c /opt/fscjson/cJSON.c
+ADD --chmod=644 https://raw.githubusercontent.com/signalwire/freeswitch/${FS_COMMIT}/src/include/switch_cJSON.h /opt/fscjson/switch_cJSON.h
+RUN cd /opt/fscjson \
+ && printf '%s  %s\n' \
+      63546a64e53bb43ec3e3ada84b8e58c83d95fcc589023810db8b5e2072c75100 cJSON.c \
+      40ceea10c8a4c7003e66c2e919b60e333e755591dc6d7c72d2e777c9aee4a9b0 switch_cJSON.h \
+    | sha256sum -c - \
+ && mkdir cjson && cp switch_cJSON.h cjson/cJSON.h
 USER 65534:65534
 WORKDIR /src

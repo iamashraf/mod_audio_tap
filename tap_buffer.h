@@ -38,8 +38,12 @@ tap_buffer_t *tap_buffer_init(void *mem, size_t mem_size, size_t frame_bytes, si
 int tap_buffer_push(tap_buffer_t *b, const void *pcm, size_t len, uint64_t ts_ms);
 /* out holds frame_bytes. Returns 1 if a frame was popped, 0 if empty. */
 int tap_buffer_pop(tap_buffer_t *b, void *out, uint32_t *seq, uint64_t *ts_ms, uint8_t *flags);
-/* Flag the next popped frame as following a gap (used after reconnect or resume). */
+/* Flag the next popped frame as following a gap. Used after a reconnect, where what is missing
+ * lies before the oldest queued frame. */
 void tap_buffer_mark_gap(tap_buffer_t *b);
+/* Flag the next pushed frame as following a gap. Used at resume: frames queued before the pause
+ * still go out unflagged. If the flagged frame is dropped, the next one popped carries the flag. */
+void tap_buffer_mark_resume(tap_buffer_t *b);
 size_t tap_buffer_count(const tap_buffer_t *b);
 uint64_t tap_buffer_dropped(const tap_buffer_t *b);
 #endif

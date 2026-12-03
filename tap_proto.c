@@ -194,23 +194,41 @@ char *tap_msg_stop(const char *reason, uint64_t frames_sent, uint64_t frames_dro
 						 add_u64(m, "frames_dropped", frames_dropped));
 }
 
-/* The reason reaches logs and events: replace control bytes, and cut only between characters. */
+/* Controls (C0, DEL, C1), line separators and bidi controls, any of which can change how a log line
+ * reads. c is one valid UTF-8 character of n bytes. */
+static int unsafe_in_logs(const char *c, size_t n)
+{
+	const unsigned char *p = (const unsigned char *)c;
+	uint32_t v = n == 1 ? p[0] : p[0] & (0x7fU >> n);
+	size_t i;
+
+	for (i = 1; i < n; i++) { v = (v << 6) | (p[i] & 0x3f); }
+	return v < 0x20 || (v >= 0x7f && v <= 0x9f) || v == 0x061c || v == 0x200e || v == 0x200f ||
+		   (v >= 0x2028 && v <= 0x202e) || (v >= 0x2066 && v <= 0x2069);
+}
+
+/* The reason reaches logs and events: replace what is unsafe there, and cut only between characters. */
 static void copy_reason(char *out, size_t outlen, const char *in)
 {
-	size_t len = strlen(in), i = 0;
+	size_t len = strlen(in), i = 0, o = 0;
 
 	while (i < len) {
-		size_t n = tap_utf8_len(in + i, len - i);
+		size_t n = tap_utf8_len(in + i, len - i), put;
+		int unsafe;
 
-		if (n == 0 || i + n >= outlen) { break; }
-		if ((unsigned char)in[i] < 0x20 || in[i] == 0x7f) {
-			out[i] = '?';
+		if (n == 0) { break; }
+		unsafe = unsafe_in_logs(in + i, n);
+		put = unsafe ? 1 : n;
+		if (o + put >= outlen) { break; }
+		if (unsafe) {
+			out[o] = '?';
 		} else {
-			memcpy(out + i, in + i, n);
+			memcpy(out + o, in + i, n);
 		}
+		o += put;
 		i += n;
 	}
-	if (outlen) { out[i] = '\0'; }
+	if (outlen) { out[o] = '\0'; }
 }
 
 tap_srv_t tap_srv_parse(const char *in, size_t len, size_t max_len, char *reason, size_t reason_len)
