@@ -2,6 +2,21 @@
 
 The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit was found. Code means it was read in the source. Test means a unit or integration test covers it.
 
+## Capacity
+
+`make load` measured this on arm64, in a shared 10-CPU virtual machine, with 16 kHz stereo over `wss://` and 60 s of steady load per level. Measure your own hardware before you size production.
+
+| Taps | Pace (1.0 is real time) | Pace with an empty media bug | Dropped while steady | Network thread, share of one core |
+|---|---|---|---|---|
+| 50 | 0.99 | 1.00 | 0 | 15 to 24% |
+| 200 | 1.00 | 1.00 | 0 | 40 to 46% |
+| 500 | 0.85 to 0.90 | 0.96 to 0.97 | 0 | 58 to 61% |
+
+- Real-time capacity is shown up to 200 taps. At 500, FreeSWITCH ran slow even with an empty media bug, and tapped calls ran slower still.
+- Starve the machine of CPU and taps drop audio. One of three 500-tap runs on a starved machine dropped many frames and reconnected.
+- Each tap added about 0.7 MB of memory.
+- With 200 taps, a 3 s receiver outage plus reconnect took 7 to 8 s to recover. Audio beyond the buffer was dropped.
+
 ## Network and connections
 
 | Limit | Impact or workaround | Evidence |

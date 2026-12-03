@@ -6,6 +6,7 @@ mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a 
 
 - Version 0.1.0, not yet released. Built against FreeSWITCH 1.11.4 and libwebsockets 4.5.8 (`versions.env`).
 - Last recorded runs, on arm64: `make check` passed with 42 integration tests. A 500-cycle soak grew FreeSWITCH's resident memory by under 0.5 MB. `make probe` passed and `make trivy` found nothing. Every valgrind and helgrind report that touches the module was triaged, and none is a module bug. Fuzzing was not part of them.
+- Load: 200 concurrent taps ran in real time with no drops on arm64. See [Capacity](docs/LIMITS.md#capacity).
 - Not tested: amd64, real SIP calls (tests use loopback channels), codec or ptime changes mid-call, a live unhold, a wall clock step, IPv6 receivers, unanswered channels, a reload that changes TLS files during reconnects, and production mod_audio_fork receivers.
 
 ## Recording consent
