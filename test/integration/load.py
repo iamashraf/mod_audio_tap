@@ -24,6 +24,7 @@ CASE = os.environ["LOAD_CASE"]
 BUILD, N = CASE.rsplit("-", 1)[0], int(CASE.rsplit("-", 1)[1])
 SECONDS = float(os.environ.get("LOAD_SECONDS", "60"))
 PER_RECEIVER = int(os.environ.get("LOAD_PER_RECEIVER", "50"))
+RX_HOST = os.environ.get("LOAD_RX_HOST", "127.0.0.1")  # localhost is ::1 first in the container
 OUTAGE = 3.0  # storm: seconds with no receiver, under buffer-seconds (5)
 TICK = os.sysconf("SC_CLK_TCK")
 FS_PID = 1
@@ -170,7 +171,7 @@ class Case:
 
     def start_receivers(self, tag, *extra, ports=None):
         count = math.ceil(N / PER_RECEIVER)
-        self.receivers = [receiver(f"{CASE}-{tag}-{i}", "--no-wav", *extra, port=(ports[i] if ports else 0))
+        self.receivers = [receiver(f"{CASE}-{tag}-{i}", "--no-wav", "--host", RX_HOST, *extra, port=(ports[i] if ports else 0))
                           for i in range(count)]
         self.ports = [r.port for r in self.receivers]
 
@@ -270,16 +271,18 @@ class Case:
         killed = time.monotonic()
         for r in self.receivers:
             r.kill()
+        self.receivers = []
         wait_for(lambda: len(ev.uuids("disconnect", killed) & set(uuids)) == N, 30, 0.1, "every disconnect")
         out["all_disconnected_s"] = round(time.monotonic() - killed, 2)
         time.sleep(max(0.0, OUTAGE - (time.monotonic() - killed)))
-        self.receivers = []
         self.start_receivers("storm2", "--expect-restart", ports=ports)
         restarted = time.monotonic()
+        r0 = self.snap()
         wait_for(lambda: len(ev.uuids("reconnect", killed) & set(uuids)) == N, 120, 0.1, "every reconnect")
         done = max(e[0] for e in ev.get("reconnect", killed))
         out["reconnect_all_after_restart_s"] = round(done - restarted, 2)
         out["reconnect_all_after_kill_s"] = round(done - killed, 2)
+        out["receivers_while_reconnecting"] = self.window(r0, self.snap())["rx_cpu_pct"]
         out["connect_failed"] = reasons(ev.get("connect_failed", killed))
         time.sleep(2)
         b = self.snap()

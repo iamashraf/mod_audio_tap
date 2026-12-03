@@ -9,6 +9,9 @@ LOAD_PROBE := localhost/mod_audio_tap-probe-load:$(FS_VERSION:v%=%)
 LOAD_NAMES := IT_IMAGE=localhost/audio-tap-it-load IT_VOLUME=audio-tap-it-load IT_FS=audio-tap-it-fs-load
 LOAD_CASES ?= release-50 release-200 release-500 probe-50 probe-200 probe-500 storm-200
 LOAD_SECONDS ?= 60
+# Taps per receiver process, and the address receivers listen on.
+LOAD_PER_RECEIVER ?= 50
+LOAD_RX_HOST ?= 127.0.0.1
 # Stop before a case when the host has less memory free than this (macOS memory_pressure), or podman hangs.
 LOAD_MIN_FREE ?= 20
 
@@ -35,7 +38,8 @@ load-case: it-setup
 	$(IT_FS_RUN)
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
 		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e LOAD_CASE=$(LOAD_CASE) \
-		-e LOAD_SECONDS=$(LOAD_SECONDS) -v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration \
+		-e LOAD_SECONDS=$(LOAD_SECONDS) -e LOAD_PER_RECEIVER=$(LOAD_PER_RECEIVER) -e LOAD_RX_HOST=$(LOAD_RX_HOST) \
+		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration \
 		$(IT_IMAGE) python -B load.py > build/load/$(LOAD_CASE).json; \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/load/$(LOAD_CASE).freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
