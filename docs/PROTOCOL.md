@@ -1,6 +1,6 @@
 # audio-tap.v1
 
-WebSocket (RFC 6455). The client offers `Sec-WebSocket-Protocol: audio-tap.v1`; the server must select it or the tap fails. No per-message compression. `Authorization: Bearer <token>` when configured; a server rejects with HTTP 401 before upgrading.
+WebSocket (RFC 6455). The client offers `Sec-WebSocket-Protocol: audio-tap.v1`; the server must select it, or the client drops the attempt and retries. No per-message compression. `Authorization: Bearer <token>` when configured; a server rejects with HTTP 401 before upgrading.
 
 ## Client text messages
 All are JSON objects with `type`.

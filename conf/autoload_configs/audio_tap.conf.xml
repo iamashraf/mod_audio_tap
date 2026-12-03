@@ -37,7 +37,7 @@
     <!-- <param name="ping-timeout-s" value="30"/> -->
     <!-- Audio kept per tap while disconnected or slow; the oldest is dropped beyond it. -->
     <!-- <param name="buffer-seconds" value="5"/> -->
-    <!-- Reconnect backoff, with jitter. TLS and refused handshakes wait the maximum. -->
+    <!-- Reconnect backoff, with jitter. TLS and refused handshakes wait half to all of the maximum. -->
     <!-- <param name="reconnect-min-ms" value="250"/> -->
     <!-- <param name="reconnect-max-ms" value="4000"/> -->
     <!-- New taps are refused above this many. -->
