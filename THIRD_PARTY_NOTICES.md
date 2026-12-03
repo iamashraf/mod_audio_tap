@@ -1,14 +1,14 @@
 # Third-party notices
 
-mod_audio_tap is MPL-2.0 ([LICENSE](LICENSE)). This file lists the third-party software that the build, the runtime image and the tests use. This repository vendors none of it: the container builds fetch every piece at a pinned commit, digest or hash.
+mod_audio_tap is MPL-2.0 ([LICENSE](LICENSE)). This file lists the third-party software that the build, the runtime image and the tests use. This repository includes none of it. The container builds fetch every piece at a pinned commit, digest or hash.
 
 The repository ships no binaries. If you publish an image built from it, you take on the licences of what it contains, including the LGPL source terms of sofia-sip, spandsp and libsndfile.
 
 ## How the licences were checked
 
-- **Source**: read in the licence file at the commit pinned in `versions.env` or the Containerfile.
-- **Package**: read in the Debian copyright file or the Python package metadata inside the built image.
-- **Not verified**: not read here; the stated licence is the project's own claim.
+- **Source.** Read in the licence file at the commit pinned in `versions.env` or the Containerfile.
+- **Package.** Read in the Debian copyright file or the Python package metadata inside the built image.
+- **Not verified.** Not read here. The stated licence is the project's own claim.
 
 ## Runtime image
 

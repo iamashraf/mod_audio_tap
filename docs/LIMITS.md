@@ -1,6 +1,6 @@
 # Known limits
 
-The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the source, **Test** is covered by a unit or integration test.
+The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit was found. Code means it was read in the source. Test means a unit or integration test covers it.
 
 ## Network and connections
 
@@ -8,7 +8,7 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 |---|---|---|
 | DNS lookups block the one service thread (async DNS is off). | A slow lookup delays every tap. Use IP addresses, `/etc/hosts` or a local resolver. | Code |
 | `wss://` to an IPv6 address never connects. libwebsockets cuts the host name at its first colon before the certificate check, so the check fails. `ws://[IPv6]` is parsed but not tested. | Use a host name or an IPv4 address. | Code |
-| At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once is not hammered. | Code |
+| At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
 | Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
 
 ## Audio
@@ -36,7 +36,7 @@ The known limits of mod_audio_tap 0.1.0. Evidence: **Code** is read in the sourc
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
 | A reload that times out (5 s) answers `-ERR`, but the service thread may still apply its TLS files later. | Restart FreeSWITCH. | Code |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
-| `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`: it refuses while the module is in use. | Code |
+| `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
 | The config `auth-bearer` matches hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
 

@@ -1,6 +1,6 @@
 # audio-tap.v1
 
-WebSocket (RFC 6455). The client offers `Sec-WebSocket-Protocol: audio-tap.v1`; the server must select it, or the client drops the attempt and retries. No per-message compression. `Authorization: Bearer <token>` when configured; a server rejects with HTTP 401 before upgrading.
+WebSocket (RFC 6455). The client offers `Sec-WebSocket-Protocol: audio-tap.v1`; the server must select it, or the client drops the attempt and retries. The client uses no per-message compression. When a bearer is configured, the client sends `Authorization: Bearer <token>`. A server rejects with HTTP 401 before upgrading.
 
 ## Client text messages
 All are JSON objects with `type`.
@@ -43,7 +43,7 @@ All are JSON objects with `type`.
 - After a reconnect, a tap that has been paused sends its latest `pause` or `resume` event again right after `start`, with the same `ts_ms`. So a tap that is still paused sends `pause` again.
 
 ## Server messages
-Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with a string `type` is surfaced as an event and never acted on. Binary frames are rejected and logged once.
+Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with a string `type` becomes an event and is never acted on. Binary frames are rejected and logged once.
 
 Limits on a server message. One that breaks them is invalid and ignored:
 - UTF-8, no longer than the configured maximum, no `\u0000`, nesting of at most 32.

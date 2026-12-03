@@ -1,6 +1,6 @@
 # Threat model
 
-What mod_audio_tap protects, from whom, and what it leaves to you. It covers the module only: FreeSWITCH, the receiver and the test container image are out of scope.
+What mod_audio_tap protects, from whom, and what it leaves to you. It covers only the module. FreeSWITCH, the receiver and the test container image are out of scope.
 
 ## Assets
 
@@ -52,7 +52,7 @@ A starter cannot redirect the config `auth-bearer`. It goes only to `default-url
 
 - Logs, events and `status` hide the URL query but show its path.
 - The module never logs handshake headers. It keeps libwebsockets logging at errors and warnings, because lower levels print the headers.
-- Option and config buffers that hold secrets are wiped when freed.
+- The module wipes option and config buffers that hold secrets when it frees them.
 - FreeSWITCH still exposes API arguments, dialplan arguments and channel variables. This and the wiping exceptions are in [docs/LIMITS.md](docs/LIMITS.md#secrets).
 
 ### Hostile call input
@@ -74,7 +74,7 @@ A starter cannot redirect the config `auth-bearer`. It goes only to `default-url
 ## Deployment checklist
 
 - Keep key and CA files in a directory only the FreeSWITCH user can write.
-- Restrict event socket access: it can start taps and reads their arguments.
+- Restrict event socket access. Anyone with it can start taps and read their arguments.
 - Set `tls-ca-file` to your own CA, so only your receivers are trusted.
 - Leave `allow-insecure` off.
 - Put the token in `auth-bearer` with a `wss://` `default-url`, set from the environment.

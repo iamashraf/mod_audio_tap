@@ -4,7 +4,7 @@ How the code is laid out, which checks to run, and the rules a change must keep.
 
 ## Requirements
 
-You need podman and make: every check runs in a container. Building the module directly (`make`) also needs FreeSWITCH and libwebsockets, as in the README.
+You need podman and make, because every check runs in a container. Building the module directly (`make`) also needs FreeSWITCH and libwebsockets, as in the README.
 
 ## Layout
 

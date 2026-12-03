@@ -17,7 +17,7 @@ The module plays no tone and gives no notice. Telling callers and getting their 
 These steps were run once on Linux. FreeSWITCH ran in a container built from `make base`, and the receiver ran in a Python 3.14 container. The test call came from `originate`.
 
 1. Build and install the module (see [Build from source](#build-from-source)).
-2. Start the test receiver with a throwaway certificate. It prints `LISTENING` when ready and writes one WAV file per connection to `receiver-out/`. It needs Python 3.14 on Linux: `test/requirements.txt` pins only the x86_64 and arm64 wheels of that version.
+2. Start the test receiver with a throwaway certificate. It prints `LISTENING` when ready and writes one WAV file per connection to `receiver-out/`. It needs Python 3.14 on Linux, because `test/requirements.txt` pins only the x86_64 and arm64 wheels of that version.
 
    ```sh
    python3 -m venv .venv
@@ -122,7 +122,7 @@ stateDiagram-v2
 
 ## Limits
 
-Read [docs/LIMITS.md](docs/LIMITS.md) before production use. The ones that bite most: DNS lookups block every tap, audio in flight on a broken connection is lost, and FreeSWITCH exposes secrets passed in API arguments or channel variables.
+Read [docs/LIMITS.md](docs/LIMITS.md) before production use. The most important ones: DNS lookups block every tap, audio in flight on a broken connection is lost, and FreeSWITCH exposes secrets passed in API arguments or channel variables.
 
 ## License
 

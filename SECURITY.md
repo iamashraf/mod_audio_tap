@@ -8,7 +8,7 @@ Only the latest 0.1.x release gets fixes. No backports are promised.
 
 ## Report a vulnerability
 
-Use GitHub private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue.
+Use GitHub private vulnerability reporting. Open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue.
 
 Include:
 
@@ -16,7 +16,7 @@ Include:
 - the steps or input that trigger it;
 - what an attacker gains, and what access they need first.
 
-You get an acknowledgement in the report thread. A confirmed issue is fixed, then published as a GitHub security advisory that credits you unless you ask otherwise. No response times are promised.
+You get an acknowledgement in the report thread. We fix a confirmed issue, then publish a GitHub security advisory. It credits you unless you ask otherwise. No response times are promised.
 
 ## In scope
 

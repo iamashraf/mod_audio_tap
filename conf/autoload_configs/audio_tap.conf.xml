@@ -4,14 +4,14 @@
        new taps use the new values, and new connections the new TLS files. -->
   <settings>
     <!-- Receiver used when start gives `default` or no URL (and no audio_tap_url channel variable).
-         Logs and status hide the query string but show the path: never put a token in the path. -->
+         Logs and status hide the query string but show the path. Never put a token in the path. -->
     <!-- <param name="default-url" value="wss://receiver.example:9443/tap"/> -->
     <!-- audio-tap.v1, or audio.drachtio.org for receivers written for mod_audio_fork. -->
     <!-- <param name="default-subprotocol" value="audio-tap.v1"/> -->
 
     <!-- ws:// without TLS. Each such start logs a warning. -->
     <!-- <param name="allow-insecure" value="false"/> -->
-    <!-- Only true is accepted: certificate and hostname checks cannot be turned off. -->
+    <!-- Only true is accepted. Certificate and hostname checks cannot be turned off. -->
     <!-- <param name="tls-verify" value="true"/> -->
     <!-- CA bundle for the receiver's certificate. When set, it is the only trust anchor;
          otherwise the system store is used. -->
@@ -27,7 +27,7 @@
          and never when default-url is unset. Other URLs start without it and log a warning. Hosts
          compare as written, ignoring case: 127.0.0.1 and localhost are different hosts. -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
-    <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable: FreeSWITCH sends
+    <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
          every api command with its arguments in an API event to all event socket listeners, logs dialplan
          application arguments, and puts channel variables in channel events and CDRs. -->
 
