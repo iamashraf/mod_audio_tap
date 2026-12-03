@@ -100,8 +100,8 @@ lint: lint-module
 
 lint-module: core-image
 	@# Timeouts and durations use the monotonic clock: a wall clock step would cut or freeze every tap.
-	@if grep -nE 'switch_(micro_)?time_now *\(' $(GLUE_SRC) | grep -v 'wall clock ok'; then \
-		echo "wall clock in the glue: use mono_us(), or tag the line 'wall clock ok' with a reason"; exit 1; fi
+	@if grep -nE 'switch_(micro_|epoch_)?time_now *\(|CLOCK_REALTIME' $(GLUE_SRC) tap_ws.h | grep -v 'wall clock ok'; then \
+		echo "wall clock in the glue: use tap_mono_us(), or tag the line 'wall clock ok' with a reason"; exit 1; fi
 	rm -rf build/hdr && mkdir -p build/hdr
 	$(PODMAN) create --name audio-tap-hdr $(BASE_IMAGE) >/dev/null
 	$(PODMAN) cp audio-tap-hdr:/usr/local/freeswitch/include/freeswitch build/hdr/ && \
@@ -143,3 +143,15 @@ adns-check:
 	cp build/it/memcheck.log build/it/adns-local.log
 
 .PHONY: adns-check
+
+# Known HIGH and CRITICAL vulnerabilities with a fix, in the runtime image. Trivy is pinned by digest.
+TRIVY_IMG := docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+trivy: image
+	mkdir -p build/trivy
+	$(PODMAN) save -q -o build/trivy/img.tar $(RUNTIME_IMAGE)
+	$(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges -v audio-tap-trivy-cache:/root/.cache \
+		-v $(CURDIR)/build/trivy:/in:ro $(TRIVY_IMG) image --quiet --input /in/img.tar --severity HIGH,CRITICAL \
+		--ignore-unfixed --exit-code 1; rc=$$?; rm -f build/trivy/img.tar; exit $$rc
+
+.PHONY: trivy

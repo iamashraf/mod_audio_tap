@@ -1057,7 +1057,8 @@ switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
 		(void)snprintf(err, errlen, "not running");
 		return SWITCH_STATUS_FALSE;
 	}
-	clock_gettime(CLOCK_REALTIME, &until);
+	/* the cond waits on CLOCK_MONOTONIC (tap_ws_start), so a wall clock step does not change the bound */
+	clock_gettime(CLOCK_MONOTONIC, &until);
 	ns = (int64_t)until.tv_nsec + (int64_t)RELOAD_WAIT_US * 1000;
 	until.tv_sec += (time_t)(ns / 1000000000);
 	until.tv_nsec = (long)(ns % 1000000000);
@@ -1121,9 +1122,18 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 
 	memset(&ws, 0, sizeof(ws));
 	if (pthread_mutex_init(&ws.reload_mutex, NULL)) { return SWITCH_STATUS_FALSE; }
-	if (pthread_cond_init(&ws.reload_cond, NULL)) {
-		pthread_mutex_destroy(&ws.reload_mutex);
-		return SWITCH_STATUS_FALSE;
+	{
+		pthread_condattr_t ca;
+		int bad = pthread_condattr_init(&ca);
+
+		if (!bad) {
+			bad = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC) || pthread_cond_init(&ws.reload_cond, &ca);
+			pthread_condattr_destroy(&ca);
+		}
+		if (bad) {
+			pthread_mutex_destroy(&ws.reload_mutex);
+			return SWITCH_STATUS_FALSE;
+		}
 	}
 	ws.inited = 1;
 	/* process wide, like every lws setting of this kind; restored by teardown */
