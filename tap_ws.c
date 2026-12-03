@@ -229,6 +229,8 @@ static void want_write(tap_t *t)
  * (lib/tls/tls-client.c lws_context_init_client_ssl); it still sets SSL_VERIFY_PEER and the hostname
  * check on every connection (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create). */
 /* An encrypted key would make OpenSSL ask on the console, blocking the thread: refuse it instead. */
+/* The signature is OpenSSL's pem_password_cb. */
+/* cppcheck-suppress constParameterCallback */
 static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
 
 static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
