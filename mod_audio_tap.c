@@ -539,6 +539,30 @@ static int token_ok(const char *s)
 	return 1;
 }
 
+/* audio_tap_bearer from the channel's own variables. switch_channel_get_variable falls back to a global
+ * variable of that name (src/switch_channel.c switch_channel_get_variable_dup), which any event socket user can
+ * read with global_getvar, so it is not used. Copies made here are wiped. 1: *out holds a channel value. */
+static int channel_bearer(switch_channel_t *channel, char *out, size_t len)
+{
+	switch_event_t *vars = NULL;
+	switch_event_header_t *h;
+	int found = 0;
+
+	out[0] = '\0';
+	if (switch_channel_get_variables_prefix(channel, "audio_tap_bearer", &vars) != SWITCH_STATUS_SUCCESS || !vars) {
+		return 0;
+	}
+	for (h = vars->headers; h; h = h->next) {
+		if (!found && !strcmp(h->name, "audio_tap_bearer") && h->value) {
+			(void)snprintf(out, len, "%s", h->value);
+			found = 1;
+		}
+		if (h->value) { explicit_bzero(h->value, strlen(h->value)); }
+	}
+	switch_event_destroy(&vars);
+	return found;
+}
+
 static void copy_label(char *out, size_t len, const char *in)
 {
 	/* SIP values: cut, and sent as JSON strings (tap_msg_start makes them valid UTF-8) */
@@ -568,11 +592,13 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	tap_conf_t *conf = NULL;
 	tap_options_t opt;
 	tap_url_t url;
-	const char *s, *url_text;
+	const char *url_text;
 	tap_t *t = NULL;
 	int channels, rc, send_cred = 0;
 	switch_status_t status = SWITCH_STATUS_FALSE;
 	const char *withheld = NULL; /* logged only once the start can no longer be refused */
+	char var_bearer[TAP_BEARER_MAX + 2];
+	int global_bearer = 0;
 
 	memset(&opt, 0, sizeof(opt));
 	if (!atomic_load(&tap_globals.accepting)) {
@@ -600,19 +626,24 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	if (tap_options_parse(json, &opt, err, errlen)) { goto refused; }
 	if (!opt.subprotocol_set) { opt.subprotocol = conf->default_subprotocol; }
 	if (!opt.bearer[0]) {
-		s = switch_channel_get_variable(channel, "audio_tap_bearer");
-		if (!zstr(s)) {
-			if (!token_ok(s)) {
+		if (channel_bearer(channel, var_bearer, sizeof(var_bearer)) && var_bearer[0]) {
+			if (!token_ok(var_bearer)) {
 				(void)snprintf(err, errlen, "invalid audio_tap_bearer");
 				goto refused;
 			}
-			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", s);
-		} else if (conf->auth_bearer[0] && tap_url_same_origin(url_text, conf->default_url)) {
-			/* the config token only goes to default-url's scheme, host and port */
-			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
-		} else if (conf->auth_bearer[0]) {
-			withheld =
-				conf->default_url[0] ? "the URL's scheme, host or port is not default-url's" : "default-url is not set";
+			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", var_bearer);
+		} else if (!zstr(switch_channel_get_variable(channel, "audio_tap_bearer"))) {
+			/* only a global (or scope) variable: never sent, and not a reason to refuse the start */
+			global_bearer = 1;
+		}
+		if (!opt.bearer[0] && conf->auth_bearer[0]) {
+			if (tap_url_same_origin(url_text, conf->default_url)) {
+				/* the config token only goes to default-url's scheme, host and port */
+				(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
+			} else {
+				withheld = conf->default_url[0] ? "the URL's scheme, host or port is not default-url's"
+												: "default-url is not set";
+			}
 		}
 	}
 	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }
@@ -716,6 +747,10 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	if (!t->bug_closed) { t->bug = bug; }
 	pthread_mutex_unlock(&t->mutex);
 	atomic_fetch_add(&tap_globals.started, 1);
+	if (global_bearer) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "audio_tap: audio_tap_bearer is not a channel variable (a global one?): ignored\n");
+	}
 	if (withheld) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
 						  "audio_tap: config %s withheld: %s\n", conf->cred[0] ? "cred" : "auth-bearer", withheld);
@@ -732,6 +767,7 @@ refused:
 	atomic_fetch_add(&tap_globals.refused, 1);
 done:
 	tap_options_free(&opt);
+	explicit_bzero(var_bearer, sizeof(var_bearer));
 	if (conf) {
 		explicit_bzero(conf, sizeof(*conf));
 		free(conf);

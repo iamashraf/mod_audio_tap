@@ -63,7 +63,6 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | FreeSWITCH sends API arguments to every event socket listener, logs dialplan arguments, and puts channel variables in events and CDRs. | A bearer or header passed that way leaks. Use the config `auth-bearer` or `cred`. | Test (API arguments only) |
-| `audio_tap_bearer` falls back to a FreeSWITCH global variable of that name. Any event socket user (`global_getvar`) or dialplan (`$${...}`) can read a global variable. | Set the token per channel or in the config `auth-bearer`. | Code |
 | A running tap keeps the token or `cred` it started with. A reload that changes or removes them does not reach it. | Stop and start the tap to drop an old secret. | Code |
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
 | Over `ws://`, custom `headers` and the URL query go in clear text. Only bearer tokens and `cred` are kept off `ws://`. | Put secrets in a bearer or `cred`, or use `wss://`. | Code, Test |

@@ -87,7 +87,7 @@ audio_tap <uuid> start wss://rx.example:9443/tap {"name":"stt","mix":"mono-calle
 
 The config `auth-bearer` and `cred` go only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` they are never sent. A `ws://` `default-url` with either fails the config load. A start to another origin runs without them and logs a warning.
 
-A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any URL and replaces `cred` for that tap. FreeSWITCH exposes it (see [Limits](#limits)). Custom `headers` and the URL query are not secrets to the module: over `ws://` they go in clear text. Prefer the config secret, in `auth-bearer-file` or `cred-file`, as the sample config shows. A secret set from the environment with `$${...}` is readable with `global_getvar`, and FreeSWITCH writes it into `freeswitch.xml.fsxml` in its log directory. Never put a secret in the URL path: logs, events and `status` show it.
+A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any `wss://` URL and replaces `cred` for that tap. `audio_tap_bearer` counts only when set on the channel, never as a global variable. FreeSWITCH exposes it (see [Limits](#limits)). Custom `headers` and the URL query are not secrets to the module: over `ws://` they go in clear text. Prefer the config secret, in `auth-bearer-file` or `cred-file`, as the sample config shows. A secret set from the environment with `$${...}` is readable with `global_getvar`, and FreeSWITCH writes it into `freeswitch.xml.fsxml` in its log directory. Never put a secret in the URL path: logs, events and `status` show it.
 
 ### TLS setup
 

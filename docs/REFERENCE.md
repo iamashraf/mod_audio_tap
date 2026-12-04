@@ -39,7 +39,7 @@ Each value comes from the first source that has it:
 
 - URL: the argument (unless it is `default`), then `audio_tap_url`, then `default-url`.
 - Options: the argument, then `audio_tap_options`.
-- Authorization: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer` or `cred`.
+- Authorization: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer` or `cred`. `audio_tap_bearer` must be set on the channel. A global variable of that name is ignored, with a warning, because any event socket user can read it.
 
 ## Config parameters
 

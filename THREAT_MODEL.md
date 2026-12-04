@@ -26,7 +26,7 @@ flowchart LR
 
 Anyone who can run `audio_tap`, edit the dialplan, set channel variables, or write the config or key files is trusted. They choose where call audio goes, and can send it with a per-start bearer to any receiver.
 
-A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `default-url`'s scheme, host and port. A `ws://` `default-url` with either fails the config load, so neither travels in clear text. A start that brings its own bearer to a `ws://` URL is refused. Custom headers and the URL query get no such check.
+A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `default-url`'s scheme, host and port. `audio_tap_bearer` is read from the channel only: a global variable of that name is ignored. A `ws://` `default-url` with either fails the config load, so neither travels in clear text. A start that brings its own bearer to a `ws://` URL is refused. Custom headers and the URL query get no such check.
 
 ## Threats and mitigations
 

@@ -445,6 +445,33 @@ def test_own_bearer_to_any_origin(fs, ev):
     assert withheld_after(ev, before, rx.port) == []
 
 
+def test_global_bearer_ignored(fs, ev):
+    """audio_tap_bearer set only as a FreeSWITCH global variable is never sent: any event socket user can
+    read it with global_getvar. The start runs without it and logs a warning. Set on the channel, it is sent."""
+    token_file = OUT / "token"
+    token_file.write_text(TOKEN)
+    rx = receiver("bearer-global", "--token-file", str(token_file))
+    assert fs.api(f"global_setvar audio_tap_bearer={TOKEN}").startswith("+OK")
+    try:
+        before = len(ev.log_text())
+        uuid = call(fs)
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        assert "unauthorized" in json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+        wait_for(lambda: "audio_tap_bearer is not a channel variable" in ev.log_text()[before:], what="warning")
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid)
+        uuid = call(fs)
+        assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer {TOKEN}").startswith("+OK")
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid)
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid)
+    finally:
+        fs.api("global_setvar audio_tap_bearer=")
+    assert rx.stop()["rejected_401"] >= 1
+    assert TOKEN not in ev.log_text()
+
+
 def test_url_variable_withholds_config_bearer(fs, ev):
     """audio_tap_url naming another origin does not get the config token: one warning, and a 401."""
     token_file = OUT / "token"
