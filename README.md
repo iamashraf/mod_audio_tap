@@ -88,7 +88,8 @@ audio_tap <uuid> start wss://rx.example:9443/tap {"name":"stt","mix":"mono-calle
 
 - `wss://` uses TLS 1.2 or later and checks the certificate and host name. These checks cannot be turned off.
 - `ws://` is refused unless `allow-insecure` is on. Each such start logs a warning.
-- A bearer goes out as `Authorization: Bearer <token>` in the handshake.
+- Use mTLS to authenticate FreeSWITCH to the receiver. [TLS setup](#tls-setup) shows the two settings.
+- A bearer token is optional, for receivers that cannot check client certificates. It goes out as `Authorization: Bearer <token>` in the handshake. Send it only over `wss://`.
 
 The config `auth-bearer` goes only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` the token is never sent, and a start to another origin runs without it and logs a warning.
 
