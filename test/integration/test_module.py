@@ -550,22 +550,38 @@ def test_cred_withheld_cross_origin(fs, ev):
     assert_cred_hidden(ev)
 
 
-def test_cred_withheld_over_ws(fs, ev):
-    """default-url's own origin, but ws://: the cred never travels in clear text. One warning, and a 401."""
-    rx = cred_receiver("basic-ws", "--insecure")
+@pytest.mark.parametrize("secret", [{"cred": CRED}, {"auth_bearer": TOKEN}])
+def test_config_secret_refused_with_ws_default(fs, secret):
+    """A config cred or auth-bearer with a ws:// default-url would travel in clear text: reload fails, naming
+    the reason and not the secret."""
+    reply = configure(fs, default_url="ws://127.0.0.1:1/tap", allow_insecure="true", **secret)
+    assert reply.startswith("-ERR") and "ws://" in reply, reply
+    assert not [s for s in (*CRED_FORMS, TOKEN) if s in reply]
+
+
+def test_bearer_never_over_ws(fs, ev):
+    """A bearer from the start options or audio_tap_bearer is refused for a ws:// URL. The config token, which
+    goes only to a wss:// default-url, is withheld from a ws:// start with a warning, and the tap runs."""
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "ws-bearer"), "--insecure"])
     url = f"ws://127.0.0.1:{rx.port}/tap"
-    assert configure(fs, cred=CRED, default_url=url, allow_insecure="true") == "+OK"
-    before = len(ev.log_text())
+    assert configure(fs, allow_insecure="true", auth_bearer=TOKEN, default_url=f"wss://127.0.0.1:{rx.port}/tap") == "+OK"
     uuid = call(fs)
+    refused = stats(fs)["taps_refused"]
+    reply = start(fs, uuid, url, {"auth": {"bearer": "opt-" + TOKEN}})
+    assert reply == "-ERR a bearer token is never sent over ws://: use wss://", reply
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer var-{TOKEN}").startswith("+OK")
+    assert start(fs, uuid, url) == "-ERR a bearer token is never sent over ws://: use wss://"
+    assert stats(fs)["taps_refused"] == refused + 2
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer").startswith("+OK")  # unset
+    before = len(ev.log_text())
     assert start(fs, uuid, url) == "+OK"
-    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
-    assert "unauthorized" in reason, reason
+    ev.wait("connect", uuid)
     hangup(fs, uuid)
     ev.wait("stopped", uuid)
-    warned, = cred_withheld_after(ev, before, url)
-    assert "not wss://" in warned
-    assert rx.stop()["rejected_401"] >= 1
-    assert_cred_hidden(ev)
+    clean(rx.stop())
+    wait_for(lambda: f"started to {url}" in ev.log_text()[before:], what="started line")
+    warned, = [line for line in ev.log_text()[before:].splitlines() if "auth-bearer withheld" in line]
+    assert "not default-url's" in warned
 
 
 def test_own_bearer_replaces_cred(fs, ev):

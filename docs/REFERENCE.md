@@ -54,8 +54,8 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `ssl-cacert-file` | system store | When set, the only trust anchor. |
 | `ssl-cert-path` | none | mTLS. Set together with `ssl-key-path`. |
 | `ssl-key-path` | none | Unencrypted PEM. Must grant no permissions to other users. |
-| `auth-bearer` | none | Printable ASCII, no spaces, up to 4096. |
-| `cred` | none | `user:password` for HTTP Basic. The user is the text before the first `:` and must not be empty. Printable ASCII, spaces allowed, up to 1024. Sent only over `wss://`. Not with `auth-bearer`. |
+| `auth-bearer` | none | Printable ASCII, no spaces, up to 4096. Not with a `ws://` `default-url`. |
+| `cred` | none | `user:password` for HTTP Basic. The user is the text before the first `:` and must not be empty. Printable ASCII, spaces allowed, up to 1024. Not with `auth-bearer`, or with a `ws://` `default-url`. |
 | `auth-scheme` | `basic` | Only `basic` is accepted, in any case. |
 | `connect-timeout-ms` | 3000 | 100 to 60000 |
 | `ping-interval-s` | 15 | 1 to 3600 |

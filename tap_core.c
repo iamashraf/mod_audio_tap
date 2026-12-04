@@ -146,6 +146,10 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 	if (out->cred[0] && !strchr(out->cred, ':')) { return fail(err, errlen, "cred must be user:password"); }
 	if (out->cred[0] == ':') { return fail(err, errlen, "cred needs a user before the colon"); }
 	if (out->cred[0] && out->auth_bearer[0]) { return fail(err, errlen, "cred and auth-bearer cannot both be set"); }
+	/* config secrets go only to default-url's origin: a ws:// one would send them in clear text */
+	if ((out->cred[0] || out->auth_bearer[0]) && !strncmp(out->default_url, "ws://", 5)) {
+		return fail(err, errlen, "auth-bearer and cred are never sent over ws://: default-url must be wss://");
+	}
 	if (!fits(raw->auth_scheme, sizeof(raw->auth_scheme)) ||
 		(raw->auth_scheme[0] && strcasecmp(raw->auth_scheme, "basic") != 0)) {
 		return fail(err, errlen, "auth-scheme must be basic: digest, ntlm and gss are not supported");

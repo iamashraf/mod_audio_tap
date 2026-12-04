@@ -24,11 +24,12 @@
          <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
          (or vars.xml) and use value="$${audio_tap_token}".
          It is sent only to a start URL with default-url's scheme, host and port (the path may differ),
-         and never when default-url is unset. Other URLs start without it and log a warning. Hosts
+         and never when default-url is unset. Other URLs start without it and log a warning. With a ws://
+         default-url the module does not load. Hosts
          compare as written, ignoring case: 127.0.0.1 and localhost are different hosts. -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
     <!-- HTTP Basic instead of a bearer: user:password, from the environment as above. It follows the same
-         origin rule and goes only over wss://. Not with auth-bearer. A bearer in the start options or
+         origin rule, and neither loads with a ws:// default-url. Not with auth-bearer. A bearer in the start options or
          audio_tap_bearer replaces it. auth-scheme accepts only basic. -->
     <!-- <param name="cred" value="$${audio_tap_cred}"/> -->
     <!-- <param name="auth-scheme" value="basic"/> -->

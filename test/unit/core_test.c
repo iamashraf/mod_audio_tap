@@ -91,6 +91,19 @@ static void test_conf_cred(void)
 	assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1 && strstr(err, "auth-bearer") && strstr(err, "cred"));
 	assert(!strstr(err, "tok3n") && !c.cred[0] && !c.auth_bearer[0]);
 
+	/* a config secret with a ws:// default-url would go out in clear text: refused, wss:// is fine */
+	memset(&raw, 0, sizeof(raw));
+	SET(raw, default_url, "ws://rx.example/tap");
+	assert(parse(&raw, &c) == 0);
+	SET(raw, cred, "u:pw");
+	assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1 && strstr(err, "ws://") && !strstr(err, "pw"));
+	memset(&raw, 0, sizeof(raw));
+	SET(raw, default_url, "ws://rx.example/tap");
+	SET(raw, auth_bearer, "tok3n");
+	assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1 && strstr(err, "ws://") && !strstr(err, "tok3n"));
+	SET(raw, default_url, "wss://rx.example/tap");
+	assert(parse(&raw, &c) == 0);
+
 	/* any scheme but basic: the reason says which are not supported */
 	memset(&raw, 0, sizeof(raw));
 	SET(raw, auth_scheme, "digest");

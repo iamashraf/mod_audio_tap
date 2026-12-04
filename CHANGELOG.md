@@ -30,4 +30,8 @@
 - A reload that timed out answered `-ERR` but could still apply its TLS files later, and its config stayed in memory. It now changes nothing, and its config is wiped and freed.
 - The client key is read from the file whose permissions were checked, not opened again by path.
 
+### Changed
+
+- A token or `cred` never goes over `ws://`. A start that brings a bearer (start options or `audio_tap_bearer`) to a `ws://` URL is refused with `-ERR`. Config load and reload fail when `auth-bearer` or `cred` is set with a `ws://` `default-url`. A start to another origin still runs without the config secret and logs a warning. Custom headers and the URL query are not checked.
+
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).

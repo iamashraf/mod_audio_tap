@@ -65,5 +65,6 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | `audio_tap_bearer` falls back to a FreeSWITCH global variable of that name. Any event socket user (`global_getvar`) or dialplan (`$${...}`) can read a global variable. | Set the token per channel or in the config `auth-bearer`. | Code |
 | A running tap keeps the token or `cred` it started with. A reload that changes or removes them does not reach it. | Stop and start the tap to drop an old secret. | Code |
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
+| Over `ws://`, custom `headers` and the URL query go in clear text. Only bearer tokens and `cred` are kept off `ws://`. | Put secrets in a bearer or `cred`, or use `wss://`. | Code, Test |
 | Options text is wiped, refused or not, except when cJSON runs out of memory halfway through a parse, and except the caller's own copy (API argument, channel variable). | A memory dump may hold them. | Code, Test |
 | The libwebsockets log level and log function are process wide. | Another module using libwebsockets shares them. | Code |

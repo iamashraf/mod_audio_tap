@@ -82,12 +82,12 @@ audio_tap <uuid> start wss://rx.example:9443/tap {"name":"stt","mix":"mono-calle
 - `wss://` uses TLS 1.2 or later and checks the certificate and host name. These checks cannot be turned off.
 - `ws://` is refused unless `allow-insecure` is on. Each such start logs a warning.
 - Use mTLS to authenticate FreeSWITCH to the receiver. [TLS setup](#tls-setup) shows the two settings.
-- A bearer token is optional, for receivers that cannot check client certificates. It goes out as `Authorization: Bearer <token>` in the handshake. The module also sends it over `ws://`, so use it only with `wss://`.
+- A bearer token is optional, for receivers that cannot check client certificates. It goes out as `Authorization: Bearer <token>` in the handshake, and only over `wss://`. A `ws://` start with its own bearer is refused.
 - HTTP Basic is the other option. Set `cred` to `user:password` in the config. It goes out as `Authorization: Basic <base64>`, and only over `wss://`.
 
-The config `auth-bearer` and `cred` go only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` they are never sent. A start to another origin runs without them and logs a warning. So does a `ws://` start with `cred`.
+The config `auth-bearer` and `cred` go only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` they are never sent. A `ws://` `default-url` with either fails the config load. A start to another origin runs without them and logs a warning.
 
-A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any URL and replaces `cred` for that tap. FreeSWITCH exposes it (see [Limits](#limits)). Prefer the config secret, set from the environment as the sample config shows. Never put a secret in the URL path: logs, events and `status` show it.
+A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any URL and replaces `cred` for that tap. FreeSWITCH exposes it (see [Limits](#limits)). Custom `headers` and the URL query are not secrets to the module: over `ws://` they go in clear text. Prefer the config secret, set from the environment as the sample config shows. Never put a secret in the URL path: logs, events and `status` show it.
 
 ### TLS setup
 

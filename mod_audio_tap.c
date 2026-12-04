@@ -626,6 +626,11 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
 		goto refused;
 	}
+	/* from the options or audio_tap_bearer; the config one only goes to a wss:// default-url's origin */
+	if (!url.tls && opt.bearer[0]) {
+		(void)snprintf(err, errlen, "a bearer token is never sent over ws://: use wss://");
+		goto refused;
+	}
 	/* the config cred, unless the start has its own bearer: only to default-url's origin, and only over TLS */
 	if (conf->cred[0] && !opt.bearer[0]) {
 		if (!conf->default_url[0]) {
