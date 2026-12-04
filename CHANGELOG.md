@@ -34,6 +34,7 @@
 ### Changed
 
 - A token or `cred` never goes over `ws://`. A start that brings a bearer (start options or `audio_tap_bearer`) to a `ws://` URL is refused with `-ERR`. Config load and reload fail when `auth-bearer` or `cred` is set with a `ws://` `default-url`. A start to another origin still runs without the config secret and logs a warning. Custom headers and the URL query are not checked.
+- TLS 1.2 offers only ECDHE with AES-GCM or ChaCha20-Poly1305. A receiver limited to CBC suites or RSA key exchange can no longer connect over TLS 1.2. TLS 1.3 is unchanged.
 - `audio_tap_bearer` counts only when set on the channel. A global variable of that name is ignored with a warning, as any event socket user can read it with `global_getvar`.
 
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).

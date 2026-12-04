@@ -643,6 +643,9 @@ def tls_context(args):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
+    if args.tls12_ciphers:  # TLS 1.2 only, with just these suites
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.set_ciphers(args.tls12_ciphers)
     if args.client_ca:  # mTLS
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_verify_locations(args.client_ca)
@@ -660,6 +663,7 @@ def parse_args(argv):
     p.add_argument("--token-file", help="require this bearer token (or set RECEIVER_TOKEN)")
     p.add_argument("--cred-file", help="require HTTP Basic with this user:password (or set RECEIVER_CRED)")
     p.add_argument("--insecure", action="store_true", help="plain ws://")
+    p.add_argument("--tls12-ciphers", metavar="LIST", help="offer only TLS 1.2 with these OpenSSL cipher suites")
     p.add_argument("--expect-restart", action="store_true",
                    help="accept resumed:true for a call this process never saw (the receiver was restarted)")
     p.add_argument("--drachtio", action="store_true", help="serve the audio.drachtio.org compatibility protocol")

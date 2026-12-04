@@ -4,7 +4,7 @@
 # ca, server, client: the good chain. wrong-ca, wrong-client: an unrelated CA and a client it signed.
 # wrong-host: signed by the good CA for another name. sys-ca, sys-server: a CA for the system store test
 # (SSL_CERT_FILE) and a server it signed. v4-only: signed by the good CA for 127.0.0.1 but not ::1.
-# Never commit the output.
+# rsa-server: the server names on an RSA key, for cipher suite tests. Never commit the output.
 set -eu
 out=${1:?usage: gen.sh <outdir> [server-SANs]}
 san=${2:-DNS:localhost,IP:127.0.0.1,IP:::1}
@@ -12,7 +12,12 @@ umask 077
 mkdir -p "$out"
 cd "$out"
 
-key() { openssl genpkey -quiet -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1.key"; }
+key() {
+  case $1 in
+    rsa-*) openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$1.key" ;;
+    *) openssl genpkey -quiet -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1.key" ;;
+  esac
+}
 
 ca() { # name
   key "$1"
@@ -33,6 +38,7 @@ ca sys-ca
 leaf server ca serverAuth "$san"
 leaf wrong-host ca serverAuth DNS:wrong.invalid
 leaf v4-only ca serverAuth DNS:localhost,IP:127.0.0.1
+leaf rsa-server ca serverAuth "$san"
 leaf client ca clientAuth DNS:client
 leaf wrong-client wrong-ca clientAuth DNS:client
 leaf sys-server sys-ca serverAuth "$san"

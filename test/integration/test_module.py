@@ -302,6 +302,32 @@ def test_wrong_host(fs, ev):
     rx.stop()
 
 
+@pytest.mark.parametrize("cert,suite,ok", [
+    ("server", "ECDHE-ECDSA-AES128-GCM-SHA256", True),
+    ("server", "ECDHE-ECDSA-CHACHA20-POLY1305", True),
+    ("rsa-server", "ECDHE-RSA-AES256-GCM-SHA384", True),
+    ("server", "ECDHE-ECDSA-AES128-SHA", False),     # ECDHE, but CBC
+    ("server", "ECDHE-ECDSA-AES256-SHA384", False),  # ECDHE, but CBC
+    ("rsa-server", "AES128-GCM-SHA256", False),       # AEAD, but RSA key exchange: no forward secrecy
+])
+def test_tls12_cipher_suites(fs, ev, cert, suite, ok):
+    """Over TLS 1.2 the module offers only ECDHE with AES-GCM or ChaCha20-Poly1305. A receiver that allows
+    only another suite cannot complete the handshake."""
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / f"suite-{suite}"),
+               "--cert", str(PKI / f"{cert}.crt"), "--key", str(PKI / f"{cert}.key"), "--tls12-ciphers", suite])
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    if ok:
+        ev.wait("connect", uuid)
+    else:
+        reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+        time.sleep(1)
+        assert not ev.matching("connect", uuid), reason
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert [c["start"] is not None for c in rx.stop()["connections"]] == ([True] if ok else [])
+
+
 def test_system_trust_store(fs, ev):
     """No ssl-cacert-file: the system store decides. The FreeSWITCH container's SSL_CERT_FILE holds only sys-ca
     (mk/module.mk). A receiver signed by sys-ca connects; one signed by the test CA, not in that store, is

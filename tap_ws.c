@@ -43,6 +43,10 @@
 #define SCRATCH (LWS_PRE + 32768)
 /* Socket send buffer: 0.4 s of 16 kHz stereo. The kernel doubles it for its own bookkeeping. */
 #define TAP_SNDBUF 32768
+/* TLS 1.2: forward secrecy (ECDHE) and an AEAD cipher only */
+#define TLS12_CIPHERS                                                                                                  \
+	"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"                         \
+	"ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
 /* server_message events per tap and second; the rest are counted and dropped */
 #define TAP_SERVER_EVENTS_PER_S 20
 
@@ -294,6 +298,9 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 		why = "cannot create a TLS context";
 	} else if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)) {
 		why = "cannot require TLS 1.2";
+	} else if (!SSL_CTX_set_cipher_list(ctx, TLS12_CIPHERS)) {
+		/* TLS 1.2 only: TLS 1.3 suites are set apart (SSL_CTX_set_ciphersuites) and keep OpenSSL's defaults */
+		why = "cannot set the TLS 1.2 cipher suites";
 	} else if (c->tls_ca_file[0] ? !SSL_CTX_load_verify_locations(ctx, c->tls_ca_file, NULL)
 								 : !SSL_CTX_set_default_verify_paths(ctx)) {
 		/* a configured CA is the only trust anchor; otherwise the system store */

@@ -654,6 +654,20 @@ def test_tls_below_1_2_is_refused(receiver, pki):
         session(r, context)
 
 
+def test_tls12_ciphers_limits_what_is_offered(receiver, pki):
+    r = tls_receiver(receiver, pki, "--tls12-ciphers", "ECDHE-ECDSA-AES128-SHA")
+    context = tls_context(pki)
+    context.set_ciphers("ECDHE-ECDSA-AES128-SHA")
+    with client(r, ssl=context) as ws:
+        assert ws.socket.version() == "TLSv1.2" and ws.socket.cipher()[0] == "ECDHE-ECDSA-AES128-SHA"
+        ws.send(start_msg())
+        ws.send(stop_msg())
+    context = tls_context(pki)
+    context.set_ciphers("ECDHE-ECDSA-AES128-GCM-SHA256")
+    with pytest.raises(ssl.SSLError):
+        session(r, context)
+
+
 def test_mtls_accepts_a_client_cert_and_reports_it(receiver, pki):
     r = tls_receiver(receiver, pki, "--client-ca", str(pki / "ca.crt"))
     session(r, tls_context(pki, cert="client"))
