@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * options_fuzz.c -- libFuzzer target for options and URLs
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Options JSON, URL parser and URL redaction. Run with `make fuzz`. */
 #include "tap_options.h"
@@ -60,7 +48,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 		assert(u.host[0] && u.path[0] == '/' && u.port > 0 && u.port <= 65535);
 	}
 
-	/* an exact allocation, so any overrun of the caller's size is caught */
+	/* An exact allocation, so any overrun is caught. */
 	out = malloc(outlen ? outlen : 1);
 	assert(out);
 	tap_url_redact(in, out, outlen);
@@ -69,14 +57,3 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 	free(in);
 	return 0;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

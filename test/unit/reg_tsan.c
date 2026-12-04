@@ -1,25 +1,10 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * reg_tsan.c -- the tap lifetime rule under real threads
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Plays the module's threads against each other with the lifetime rule of tap_reg.h: media threads wake
- * their tap and then give up the bug hold (the CLOSE callback), API threads look taps up, stop them and
- * put them back, and one service thread drains wake-ups, finishes taps and frees them. Built with
- * ThreadSanitizer for races and with AddressSanitizer for use after free. */
+/* The module's threads under the tap_reg.h lifetime rule, built with TSan and with ASan. */
 #include "tap_reg.h"
 #include <assert.h>
 #include <sched.h>
@@ -150,14 +135,3 @@ int main(void)
 	printf("reg_tsan: ok, %d taps\n", atomic_load(&freed));
 	return 0;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

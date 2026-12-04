@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_ws.h -- the tap object and the libwebsockets client
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* One tap is one media bug streaming to one WebSocket receiver.
  *
@@ -22,7 +10,9 @@
  *  - media thread (the session's read path): the bug callback copies frames in under t->mutex;
  *  - API, dialplan and event threads: start, stop, pause, resume, status, under t->mutex;
  *  - one lws service thread: every connection, write, timer and free. Only it calls lws, except
- *    lws_cancel_service, which any thread may call.
+ *    lws_cancel_service, which any thread may call. In tap_ws.c everything runs on it except: tap_ws_wake,
+ *    tap_ws_poke, tap_ws_reload, tap_alloc, tap_discard, tap_state_name and tap_open_checked (caller's thread),
+ *    tap_ws_start and tap_ws_stop (load and unload thread) and resolver_run (resolver threads).
  *  - TAP_RESOLVERS resolver threads (tap_ws.c): getaddrinfo for host names, so a slow lookup never holds up
  *    the service thread. A tap waits for its lookup at most connect-timeout-ms. A hung lookup keeps its thread
  *    until the resolver gives up, so with every thread hung, other names wait (and time out) too. They never touch a
@@ -44,13 +34,13 @@
 #include "tap_options.h"
 #include "tap_reg.h"
 
-#define TAP_EVENTS_MAX 64	/* client events waiting to be sent; pause and resume are never evicted */
+#define TAP_EVENTS_MAX 64	/* client events waiting to be sent. Pause and resume are never evicted. */
 #define TAP_DRAIN_FRAMES 50 /* audio sent after stop: 1 s */
-#define TAP_DRAIN_MS 2000	/* stop goes out even if the receiver is too slow to take the drain */
-#define TAP_CLOSE_MS 2000	/* a receiver that never answers the close is cut off */
-#define TAP_REASON_MAX 64	/* stop reasons and event names */
-#define TAP_ERROR_MAX 160	/* last_error in status */
-#define TAP_TEXT_MAX 256	/* caller, callee, sip_call_id: cut, they are labels */
+#define TAP_DRAIN_MS 2000
+#define TAP_CLOSE_MS 2000
+#define TAP_REASON_MAX 64 /* stop reasons and event names */
+#define TAP_ERROR_MAX 160 /* last_error in status */
+#define TAP_TEXT_MAX 256
 #define TAP_RAW_BYTES (SWITCH_RECOMMENDED_BUFFER_SIZE * 2) /* see the bug callback */
 
 typedef enum { TAP_EV_PAUSE, TAP_EV_RESUME, TAP_EV_DTMF, TAP_EV_HOLD, TAP_EV_UNHOLD } tap_ev_kind_t;
@@ -62,7 +52,6 @@ typedef struct {
 	uint32_t duration_ms;
 } tap_ev_t;
 
-/* The service thread's view of a connection. */
 typedef enum {
 	TAP_ST_NEW,		   /* not connected yet */
 	TAP_ST_RESOLVING,  /* a resolver thread looks the host name up */
@@ -100,7 +89,7 @@ typedef struct tap_s {
 	tap_buffer_t *ring;
 	tap_capture_t cap;
 	int paused, held, ever_paused;
-	tap_ev_t latest_pr; /* the latest pause or resume, sent again after a reconnect */
+	tap_ev_t latest_pr; /* The latest pause or resume, sent again after a reconnect. */
 	tap_ev_t events[TAP_EVENTS_MAX];
 	size_t ev_head, ev_count;
 	int stop_requested;
@@ -180,9 +169,6 @@ extern tap_globals_t tap_globals;
 		atomic_fetch_add(&tap_globals.field, tap_count_n_);                                                            \
 	} while (0)
 
-/* Microseconds on the monotonic clock, for every timeout and duration: a wall clock step must not cut or
- * freeze taps. switch_mono_micro_time_now falls back to the wall clock when FreeSWITCH runs without
- * monotonic timing (src/switch_time.c time_now), so the clock is read here. */
 static inline uint64_t tap_mono_us(void)
 {
 	struct timespec ts;
@@ -191,7 +177,6 @@ static inline uint64_t tap_mono_us(void)
 	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
-/* tap_ws.c */
 switch_status_t tap_ws_start(const tap_conf_t *conf);
 /* Stops the service thread and frees what is left. Taps must have no bug by then. */
 void tap_ws_stop(void);
@@ -213,18 +198,6 @@ tap_t *tap_alloc(size_t ring_frames, int rate, int channels);
 void tap_discard(tap_t *t);
 const char *tap_state_name(const tap_t *t); /* under t->mutex */
 
-/* mod_audio_tap.c */
 /* Fires audio_tap::<what> for t with json as the body. No locks may be held. */
 void tap_fire(const tap_t *t, const char *what, const char *json);
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

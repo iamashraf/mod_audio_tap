@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * buffer_tsan.c -- tap_buffer.c shared between two threads
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* One producer and one consumer share a small ring under a mutex, as the media and service threads do.
  * Built with ThreadSanitizer. Checks that the gap flag is set exactly where audio is missing. */
@@ -86,14 +74,3 @@ int main(void)
 		   (unsigned long long)dropped);
 	return 0;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

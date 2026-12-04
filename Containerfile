@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Stages: freeswitch (FreeSWITCH + libwebsockets, with headers) -> builder (module) -> runtime.
-# Build through make, which passes the versions from versions.env.
-# Sources and package lists live on tmpfs mounts, so they never reach a layer.
-# The image that builder and runtime take FreeSWITCH from: the freeswitch stage below, or a prebuilt copy of it.
 ARG FS_BASE=freeswitch
 ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -12,7 +8,7 @@ ARG LWS_VERSION
 ARG LWS_COMMIT
 ARG SOFIA_COMMIT
 ARG SPANDSP_COMMIT
-# Full commit ids: git verifies the content it fetches against them.
+# Full commit ids, so git verifies what it fetches.
 ARG FS_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
 
 RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
@@ -40,7 +36,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && { { ./bootstrap.sh && ./configure --disable-static && make -j"$(nproc)" && make install; } >/usr/src/build.log 2>&1 \
       || { tail -50 /usr/src/build.log; false; }; }
 
-# An empty conf directory stops `make install` from adding the vanilla config and its default passwords.
+# An empty conf directory keeps the vanilla config and its default passwords out.
 RUN --mount=type=tmpfs,target=/usr/src \
     : "${FS_VERSION:?build with make}" \
  && git ls-remote https://github.com/signalwire/freeswitch "refs/tags/$FS_VERSION" | grep -q "^$FS_COMMIT" \
@@ -55,11 +51,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
         && make -j"$(nproc)" && mkdir -p /usr/local/freeswitch/conf && make install; } >/usr/src/build.log 2>&1 \
       || { tail -80 /usr/src/build.log; false; }; }
 
-# One service thread, so LWS_MAX_SMP stays at its default of 1. The module is only a client:
-# no server and no HTTP/2. No digest auth: it stalls on a 401 that names a scheme. No secure streams:
-# unused, and they add a default vhost. Async DNS stays off: in this release lws_create_context writes
-# through a freed wsi when it sets up the resolver (valgrind, lws_create_adopt_udp). The module looks host
-# names up on its own threads instead (tap_ws.c). Same hardening as the module itself.
+# lws build options; async DNS stays off (a use after free in this lws release).
 # Extra lws cmake options, for experiments only (make adns-check); empty for every image that ships.
 ARG LWS_EXTRA_CMAKE=
 RUN --mount=type=tmpfs,target=/usr/src \
@@ -84,9 +76,7 @@ RUN printf '%s\n' /usr/local/freeswitch/lib > /etc/ld.so.conf.d/freeswitch.conf 
  && mkdir -p cache conf/autoload_configs db log recordings run storage \
  && chown freeswitch:freeswitch cache db log recordings run storage
 
-# Minimal config: no SIP profiles, event socket on loopback with a random password per start.
-# mod_local_stream is built but not loaded: it refuses to load without a configured directory.
-# A file, not a heredoc: Podman 4.9 (Ubuntu 24.04) cannot COPY a heredoc.
+# Minimal base config; the event socket listens on loopback with a random password.
 COPY conf/base/freeswitch.xml /usr/local/freeswitch/conf/freeswitch.xml
 
 ENV PATH=/usr/local/freeswitch/bin:$PATH \
@@ -101,7 +91,6 @@ USER root
 WORKDIR /src
 COPY Makefile versions.env *.c *.h ./
 COPY mk mk/
-# Empty for release images. make probe sets -DTAP_PROBE for a timing build.
 ARG TAP_EXTRA_CFLAGS=
 RUN make TAP_EXTRA_CFLAGS="$TAP_EXTRA_CFLAGS" && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
 

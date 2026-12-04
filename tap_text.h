@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_text.h -- UTF-8 and JSON checks shared by the parsers
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Checks shared by the parsers in tap_proto.c and tap_options.c. Private, not part of the contract. */
 #ifndef TAP_TEXT_H
@@ -26,8 +14,7 @@
 
 #include "tap_json.h"
 
-/* cJSON recurses once per level and allows 1000 by default, too deep for a small thread stack.
- * No message or option here needs more than a few levels. */
+/* Nesting cap, for a small thread stack. */
 #define TAP_JSON_DEPTH_MAX 32
 _Static_assert(TAP_JSON_DEPTH_MAX < CJSON_NESTING_LIMIT, "our cap must be the one that applies");
 
@@ -58,10 +45,7 @@ static inline size_t tap_utf8_len(const char *s, size_t n)
 	return len;
 }
 
-/* A strict RFC 8259 check that allocates nothing, run before cJSON sees the text. cJSON frees what it
- * built without wiping when it refuses text, and the text may hold a token. This check is stricter than
- * cJSON (control characters in strings, lone surrogates, \u0000, numbers over 63 characters, depth), so
- * cJSON parses whatever passes it, unless memory runs out. Recursion is bounded by TAP_JSON_DEPTH_MAX. */
+/* A strict check before cJSON, which frees refused text unwiped. */
 typedef struct {
 	const char *p, *end;
 } tap_jscan_t;
@@ -116,7 +100,7 @@ static inline int tap_js_string(tap_jscan_t *s)
 			s->p += 2;
 			continue;
 		}
-		/* \u0000 would cut the string in cJSON; a surrogate must come as a high and low pair */
+		/* No \u0000, and surrogates only in pairs, or cJSON may refuse late. */
 		if (c != 'u' || s->end - s->p < 6 || !tap_js_hex4(s->p + 2, &u) || !u || (u >= 0xdc00 && u <= 0xdfff)) {
 			return 0;
 		}
@@ -159,7 +143,7 @@ static inline int tap_js_number(tap_jscan_t *s)
 		if (s->p < s->end && (*s->p == '+' || *s->p == '-')) { s->p++; }
 		if (!tap_js_digits(s)) { return 0; }
 	}
-	/* FreeSWITCH's cJSON 1.7.12 reads at most 63 characters of a number */
+	/* FreeSWITCH's cJSON reads at most 63 characters of a number. */
 	return s->p - b <= 63;
 }
 
@@ -250,14 +234,3 @@ static inline cJSON *tap_json_object(const char *json, size_t len)
 }
 
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

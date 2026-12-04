@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_options.c -- start options and URL validation
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "tap_options.h"
 #include "tap_text.h"
@@ -30,12 +18,11 @@
 #define HOST_CHARS NAME_CHARS
 #define SCHEME_CHARS ALNUM "+.-"
 #define HEADER_NAME_CHARS ALNUM "!#$%&'*+-.^_`|~" /* RFC 9110 token */
-/* From this size on, a double no longer holds every integer, so metadata would be re-sent changed. */
-#define JSON_NUMBER_LIMIT 9007199254740992.0 /* 2^53 */
+#define JSON_NUMBER_LIMIT 9007199254740992.0	  /* 2^53 */
 
 _Static_assert(sizeof(((tap_url_t *)0)->host) > INET6_ADDRSTRLEN, "any IPv6 literal must fit");
 
-/* Errors are fixed strings: echoing input could put a token into a log. */
+/* Errors are fixed strings, never echo input. */
 static int fail(char *err, size_t errlen, const char *why)
 {
 	if (err && errlen) { (void)snprintf(err, errlen, "%s", why); }
@@ -60,9 +47,7 @@ static int made_of(const char *s, size_t max, const char *chars)
 	return len >= 1 && len <= max && strspn(s, chars) == len;
 }
 
-/* cJSON holds its own copies of tokens and header values, and frees them without wiping. Text it would
- * refuse never reaches it (tap_json_object), so every tree it builds is wiped here before it is freed.
- * Left: cJSON running out of memory halfway, and the caller's own copy of the input. */
+/* Every tree cJSON builds is wiped before it is freed. */
 static void wipe_tree(cJSON *item)
 {
 	for (; item; item = item->next) {
@@ -72,7 +57,6 @@ static void wipe_tree(cJSON *item)
 	}
 }
 
-/* An earlier member of obj has the same key. Quadratic, bounded by TAP_OPTIONS_MAX. */
 static int repeated_key(const cJSON *obj, const cJSON *item)
 {
 	const cJSON *earlier;
@@ -83,13 +67,10 @@ static int repeated_key(const cJSON *obj, const cJSON *item)
 	return 0;
 }
 
-/* Metadata is sent on as it came: no number may be rounded and no key may appear twice.
- * Recursion is bounded by TAP_JSON_DEPTH_MAX. */
 static int metadata_survives(const cJSON *item)
 {
 	const cJSON *child;
 
-	/* written so that infinity fails too */
 	if (cJSON_IsNumber(item) && !(item->valuedouble > -JSON_NUMBER_LIMIT && item->valuedouble < JSON_NUMBER_LIMIT)) {
 		return 0;
 	}
@@ -100,7 +81,7 @@ static int metadata_survives(const cJSON *item)
 	return 1;
 }
 
-/* Headers the handshake sets itself, or that change how a server or proxy reads it. */
+/* Headers the handshake sets, or that change how a proxy reads it. */
 static const char *const reserved_headers[] = {
 	"Host", "Authorization", "Upgrade", "Connection", "Content-Length", "Transfer-Encoding", "Origin", "TE", "Expect"};
 
@@ -130,7 +111,7 @@ static const char *parse_headers(const cJSON *obj, tap_options_t *o)
 		for (i = 0; i < o->header_count; i++) {
 			if (!strcasecmp(o->headers[i].name, item->string)) { return "duplicate header"; }
 		}
-		/* printable ASCII and tab only: CR or LF would inject another header */
+		/* No CR or LF, which would inject a header. */
 		if (!cJSON_IsString(item) || strlen(item->valuestring) > TAP_HVALUE_MAX ||
 			!in_range(item->valuestring, 0x20, 0x7e, 1)) {
 			return "invalid header value";
@@ -216,7 +197,6 @@ static const char *parse_object(const cJSON *obj, tap_options_t *o)
 
 	cJSON_ArrayForEach(item, obj)
 	{
-		/* a repeated field is ambiguous */
 		if (repeated_key(obj, item)) { return "duplicate field"; }
 		const char *why = parse_field(item, o);
 		if (why) { return why; }
@@ -261,7 +241,7 @@ void tap_options_free(tap_options_t *o)
 		explicit_bzero(o->metadata_json, strlen(o->metadata_json));
 		free(o->metadata_json);
 	}
-	/* the whole struct: the bearer and header values (cookies, API keys) are secrets */
+	/* Wipe the whole struct, secrets included. */
 	explicit_bzero(o, sizeof(*o));
 }
 
@@ -306,7 +286,7 @@ static int parse_authority(const char *a, size_t n, char host[256], int *port)
 
 	n -= (size_t)(rest - a);
 	if (n == 0) { return 0; }
-	/* digits by hand: strtol would also accept spaces and a sign */
+	/* Digits by hand, strtol takes spaces and a sign. */
 	if (rest[0] != ':' || n < 2 || n > 6) { return -1; }
 	for (i = 1; i < n; i++) {
 		if (rest[i] < '0' || rest[i] > '9') { return -1; }
@@ -372,7 +352,7 @@ void tap_url_redact(const char *url, char *out, size_t outlen)
 		return;
 	}
 
-	/* Also runs on URLs the parser refused, so anything unclear is hidden. */
+	/* Redaction also runs on refused URLs. */
 	scheme = strspn(url, SCHEME_CHARS);
 	scheme = strncmp(url + scheme, "://", 3) ? 0 : scheme + 3;
 	host = url + scheme;
@@ -390,8 +370,7 @@ void tap_url_redact(const char *url, char *out, size_t outlen)
 			auth -= (size_t)(at + 1 - host);
 			host = at + 1;
 		}
-		/* A later '@' is fine in a path, but it is also what a password holding / ? or # looks like.
-		 * Only trust it when what precedes is a real host with no port: "user:123" looks like both. */
+		/* Trust a later '@' only after a real host with no port. */
 		port = 0;
 		if (strchr(p, '@') && (parse_authority(host, auth, name, &port) || port)) {
 			(void)snprintf(out, outlen, "%.*s...", (int)scheme, url);
@@ -407,14 +386,3 @@ void tap_url_redact(const char *url, char *out, size_t outlen)
 		if ((unsigned char)out[i] < 0x21 || (unsigned char)out[i] > 0x7e) { out[i] = '?'; }
 	}
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

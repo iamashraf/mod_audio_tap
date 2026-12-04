@@ -4,7 +4,6 @@ BASE_IMAGE := localhost/freeswitch-base:$(FS_VERSION:v%=%)
 RUNTIME_IMAGE := localhost/mod_audio_tap:$(FS_VERSION:v%=%)
 IMAGE_ARGS := $(foreach v,FS_VERSION LWS_VERSION LWS_COMMIT SOFIA_COMMIT SPANDSP_COMMIT,--build-arg $(v)=$($(v)))
 
-# This file is included before the Makefile's first rule: keep plain `make` building the module.
 .DEFAULT_GOAL := mod_audio_tap.so
 
 # PREBUILT_BASE=1 builds on the existing base image instead of the freeswitch stage (CI, with base-cached).

@@ -1,24 +1,9 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_ws.c -- libwebsockets client, service thread and tap lifetime
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Everything here except tap_ws_wake, tap_ws_poke, tap_alloc and tap_state_name runs on the one lws
- * service thread, or on the load/unload thread while that thread is not running. lws is built with
- * LWS_MAX_SMP 1: one service thread, and lws_cancel_service is the only call other threads make. */
 #include "tap_ws.h"
 #include "tap_proto.h"
 
@@ -38,16 +23,14 @@
 #define TAP_PROTOCOL "audio-tap" /* our lws protocol entry; the offered subprotocol is set per connect */
 #define TICK_US (20 * LWS_US_PER_MS)
 #define RELOAD_WAIT_US (5 * 1000000)
-/* The client handshake is built in this buffer: request line, path (2 KiB), bearer (4 KiB) and up to
- * 16 headers of 1 KiB. lib/roles/http/client/client-http.c lws_generate_client_handshake. */
+/* Room for the client handshake: request line, 2 KiB path, 4 KiB bearer, 16 headers of 1 KiB. */
 #define SERV_BUF 32768
-/* Largest single write: a start message with 16 KiB of options and its own fields. */
+/* The largest single write: a start message with 16 KiB of options. */
 #define SCRATCH (LWS_PRE + 32768)
-/* Socket send buffer: 0.4 s of 16 kHz stereo. The kernel doubles it for its own bookkeeping. */
 #define TAP_SNDBUF 32768
-/* Host name lookups run here, never on the service thread. Fixed, so a flood of starts cannot make more. */
+/* Lookups never run on the service thread; a fixed number of resolvers. */
 #define TAP_RESOLVERS 4
-/* TLS 1.2: forward secrecy (ECDHE) and an AEAD cipher only */
+/* TLS 1.2 ciphers are ECDHE with AEAD only. */
 #define TLS12_CIPHERS                                                                                                  \
 	"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"                         \
 	"ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
@@ -61,7 +44,7 @@ _Static_assert(4 * ((TAP_CRED_MAX + 2) / 3) <= TAP_BEARER_MAX,
 
 struct tap_vhost {
 	struct lws_vhost *vh;
-	SSL_CTX *tls;	/* ours: lws never frees a provided context */
+	SSL_CTX *tls;	/* Ours, lws never frees it. */
 	unsigned users; /* connections bound to it */
 	tap_vhost_t *next;
 };
@@ -74,12 +57,12 @@ static struct {
 	struct lws_context *ctx;
 	switch_thread_t *thread;
 	atomic_int running;
-	/* Service thread only once it runs. The head is the vhost new connections use. */
+	/* Service thread only, once it runs. The head is the vhost new connections use. */
 	tap_vhost_t *vhosts;
 	unsigned vhost_seq;
 	lws_sorted_usec_list_t tick;
-	int module_locked; /* holds a read lock on the module so `unload` without -f is refused */
-	int inited;		   /* the reload mutex and cond exist */
+	int module_locked;
+	int inited; /* the reload mutex and cond exist */
 	unsigned char scratch[SCRATCH];
 	tap_node_t *snap[TAP_MAX_TAPS_LIMIT];
 	/* Reload hand-off, guarded by reload_mutex. */
@@ -111,9 +94,7 @@ static struct {
 	int inited;	 /* mutex and cond exist */
 } dns;
 
-/* lws's own keepalive is off: the tap sends its own pings, to measure RTT and apply ping-timeout-s.
- * lib/core-net/wsi-timeout.c _lws_validity_confirmed_role: a zero hangup time disables it. The policy
- * is kept by pointer on every wsi, so it lives as long as the module. */
+/* lws keepalive is off; the policy lives as long as the module. */
 static const lws_retry_bo_t no_validity = {0};
 
 static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len);
@@ -130,13 +111,9 @@ static uint64_t now_ms(void) { return tap_mono_us() / 1000; }
 
 static void lws_log(int level, const char *line)
 {
-	/* lws lines end in a newline already. Only errors and warnings are enabled: lower levels print
-	 * handshake headers, the bearer token among them. */
+	/* lws logs errors and warnings only: lower levels print the bearer. */
 	switch_log_printf(SWITCH_CHANNEL_LOG, level == LLL_ERR ? SWITCH_LOG_ERROR : SWITCH_LOG_WARNING, "lws: %s", line);
 }
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Tap memory */
 
 tap_t *tap_alloc(size_t ring_frames, int rate, int channels)
 {
@@ -149,7 +126,7 @@ tap_t *tap_alloc(size_t ring_frames, int rate, int channels)
 	if (!frame_bytes || !ring || off < ring) { return NULL; }
 	t = calloc(1, sizeof(*t));
 	if (!t) { return NULL; }
-	/* malloc gives the max_align_t alignment the ring needs */
+	/* malloc gives the ring its max_align_t alignment. */
 	t->mem = malloc(off + frame_bytes);
 	if (!t->mem || pthread_mutex_init(&t->mutex, NULL)) {
 		free(t->mem);
@@ -172,7 +149,7 @@ void tap_discard(tap_t *t)
 	tap_options_free(&t->opt);
 	pthread_mutex_destroy(&t->mutex);
 	free(t->mem);
-	/* metadata and headers can hold secrets too, and the path may carry a token */
+	/* Wipe the whole tap: metadata, headers and path can hold secrets. */
 	explicit_bzero(t, sizeof(*t));
 	free(t);
 }
@@ -197,9 +174,6 @@ const char *tap_state_name(const tap_t *t)
 		return "stopped";
 	}
 }
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Small helpers */
 
 static void set_state(tap_t *t, tap_state_t s)
 {
@@ -247,8 +221,7 @@ static uint64_t frames_dropped(tap_t *t)
 
 static void kill_conn(tap_t *t)
 {
-	/* LWS_TO_KILL_ASYNC: closed from the event loop, never inside this call.
-	 * include/libwebsockets/lws-timeout-timer.h */
+	/* LWS_TO_KILL_ASYNC closes from the event loop, never inside this call. */
 	if (t->wsi) { lws_set_timeout(t->wsi, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC); }
 }
 
@@ -259,25 +232,16 @@ static void want_write(tap_t *t)
 	}
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Vhosts: one per TLS configuration. A reload makes a new one; the old one goes when unused, because
- * lws_vhost_destroy closes the connections bound to it (lib/core-net/vhost.c lws_vhost_destroy). */
+/* One vhost per TLS configuration, destroyed only when unused. */
 
-/* The client TLS context. Built here rather than by lws: lws's own OpenSSL set-up comes with
- * LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT, and with it lws_context_destroy calls OPENSSL_cleanup()
- * (lib/tls/openssl/openssl-tls.c lws_context_deinit_ssl_library), which would end TLS for the whole
- * FreeSWITCH process at `unload mod_audio_tap`. lws uses a provided context as it is and never frees it
- * (lib/tls/tls-client.c lws_context_init_client_ssl); it still sets SSL_VERIFY_PEER and the hostname
- * check on every connection (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create). */
-/* An encrypted key would make OpenSSL ask on the console, blocking the thread: refuse it instead. */
-/* The signature is OpenSSL's pem_password_cb. */
+/* The module builds the SSL_CTX; never lws's OpenSSL global init. */
 /* cppcheck-suppress constParameterCallback */
 static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
 
 int tap_open_checked(const char *path, int secret, const char **why)
 {
 	struct stat st;
-	/* O_NONBLOCK: opening a FIFO for reading would otherwise wait for a writer. A regular file reads as usual. */
+	/* O_NONBLOCK, so opening a FIFO cannot block. */
 	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
 
 	*why = NULL;
@@ -295,8 +259,7 @@ int tap_open_checked(const char *path, int secret, const char **why)
 	return fd;
 }
 
-/* Every TLS file is read from the descriptor that was checked: OpenSSL never opens a path of ours itself, so a
- * file swapped in after the check, or a FIFO, is never read. */
+/* Every TLS file is read only from its checked descriptor. */
 static FILE *open_pem(const char *path, int secret, const char **why)
 {
 	int fd = tap_open_checked(path, secret, why);
@@ -306,7 +269,7 @@ static FILE *open_pem(const char *path, int secret, const char **why)
 		close(fd);
 		*why = "cannot be read";
 	}
-	/* unbuffered: stdio would keep what it read, the key among it, in a buffer it frees without wiping */
+	/* Unbuffered, so stdio keeps no copy of the key. */
 	if (f) { setvbuf(f, NULL, _IONBF, 0); }
 	return f;
 }
@@ -379,10 +342,10 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 	} else if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)) {
 		why = "cannot require TLS 1.2";
 	} else if (!SSL_CTX_set_cipher_list(ctx, TLS12_CIPHERS)) {
-		/* TLS 1.2 only: TLS 1.3 suites are set apart (SSL_CTX_set_ciphersuites) and keep OpenSSL's defaults */
+		/* The cipher list is TLS 1.2 only; TLS 1.3 keeps OpenSSL's defaults. */
 		why = "cannot set the TLS 1.2 cipher suites";
 	} else if (c->tls_ca_file[0] ? !use_ca(ctx, c->tls_ca_file, &file_why) : !SSL_CTX_set_default_verify_paths(ctx)) {
-		/* a configured CA is the only trust anchor; otherwise the system store */
+		/* A configured CA is the only trust anchor. */
 		(void)snprintf(file_err, sizeof(file_err), "ssl-cacert-file %s", file_why ? file_why : "cannot be loaded");
 		why = file_err;
 	} else if (c->tls_client_cert[0] && !use_chain(ctx, c->tls_client_cert, &file_why)) {
@@ -422,7 +385,7 @@ static tap_vhost_t *vhost_new(const tap_conf_t *c, char *err, size_t errlen)
 	}
 	memset(&info, 0, sizeof(info));
 	(void)snprintf(name, sizeof(name), "audio_tap-%u", ++ws.vhost_seq);
-	info.vhost_name = name; /* copied: lib/core-net/vhost.c lws_create_vhost */
+	info.vhost_name = name; /* lws copies the name. */
 	info.port = CONTEXT_PORT_NO_LISTEN;
 	info.protocols = protocols;
 	info.provided_client_ssl_ctx = v->tls;
@@ -473,14 +436,14 @@ static void reload_service(void)
 		pthread_mutex_unlock(&ws.reload_mutex);
 		return;
 	}
-	/* from here the asker may give up, but no longer free conf */
+	/* From here the asker may give up, but no longer free conf. */
 	ws.reload = RELOAD_BUSY;
 	conf = ws.reload_conf;
 	pthread_mutex_unlock(&ws.reload_mutex);
 	v = vhost_new(conf, err, sizeof(err));
 	pthread_mutex_lock(&ws.reload_mutex);
 	if (ws.reload == RELOAD_ABANDONED) {
-		/* the asker answered -ERR: this reload must change nothing, and its secrets go */
+		/* An abandoned reload changes nothing, and its secrets are wiped. */
 		ws.reload_conf = NULL;
 		ws.reload = RELOAD_IDLE;
 		pthread_cond_broadcast(&ws.reload_cond);
@@ -500,9 +463,6 @@ static void reload_service(void)
 	pthread_mutex_unlock(&ws.reload_mutex);
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Connection state */
-
 static void finish(tap_t *t)
 {
 	char reason[TAP_REASON_MAX];
@@ -510,14 +470,13 @@ static void finish(tap_t *t)
 
 	dns_cancel(t);
 	set_state(t, TAP_ST_DONE);
-	/* the media callback prunes the bug at its next frame; a hangup has closed it already */
+	/* The media callback prunes the bug at its next frame. */
 	atomic_store(&t->finished, 1);
 	tap_reg_retire(&tap_globals.reg, &t->node);
 	pthread_mutex_lock(&t->mutex);
 	left = tap_buffer_count(t->ring);
 	(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "stopped");
 	pthread_mutex_unlock(&t->mutex);
-	/* audio that never left counts as dropped */
 	TAP_COUNT(t, drain_dropped, left);
 	if (!t->stopped_fired) {
 		t->stopped_fired = 1;
@@ -544,12 +503,8 @@ static int stop_requested(tap_t *t)
 	pthread_mutex_lock(&t->mutex);
 	stop = t->stop_requested;
 	pthread_mutex_unlock(&t->mutex);
-	/* the bug is gone: the call is over, never connect again */
 	return stop || (atomic_load(&t->node.released) & TAP_HOLD_BUG);
 }
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Host name lookups */
 
 static void *resolver_run(void *arg)
 {
@@ -580,7 +535,7 @@ static void *resolver_run(void *arg)
 		d->next = dns.done;
 		dns.done = d;
 		pthread_mutex_unlock(&dns.mutex);
-		/* the context outlives this thread: tap_ws_stop joins it first */
+		/* tap_ws_stop joins this thread before the context goes. */
 		lws_cancel_service(ws.ctx);
 		pthread_mutex_lock(&dns.mutex);
 	}
@@ -681,8 +636,7 @@ static int dns_start(void)
 	return 0;
 }
 
-/* Ends the resolvers. A lookup in progress is waited for: getaddrinfo cannot be cut short, and its thread
- * runs this module's code. Bounded by the resolver's own timeouts (resolv.conf). */
+/* Ends the resolvers. Waits for a lookup in progress, as its thread runs this module's code. */
 static void dns_join(void)
 {
 	int i;
@@ -725,7 +679,6 @@ static int numeric_host(const char *h)
 
 static void connect_now(tap_t *t, uint64_t now)
 {
-	/* the next address of one attempt is part of that attempt */
 	uint64_t at = t->addr_retry ? now : tap_window_admit(&t->window, now, TAP_CONNECTS_PER_MIN);
 
 	t->addr_retry = 0;
@@ -744,9 +697,7 @@ static void connect_now(tap_t *t, uint64_t now)
 	}
 }
 
-/* Connects t to address, a numeric IPv4 or IPv6 address. The certificate check, SNI and Host header take
- * i.host, the name from the URL (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create,
- * lib/roles/http/client/client-http.c lws_generate_client_handshake), never the address. */
+/* Connects t to a numeric address. Certificate check, SNI and Host use the URL's name. */
 static void open_conn(tap_t *t, uint64_t now, const char *address)
 {
 	struct lws_client_connect_info i;
@@ -759,8 +710,7 @@ static void open_conn(tap_t *t, uint64_t now, const char *address)
 	i.port = t->url.port;
 	i.path = t->url.path;
 	i.host = t->authority;
-	/* Never a flag that skips certificate or hostname checks. A redirect could take the bearer token to
-	 * another host, so it is a failure instead. */
+	/* No flag that skips certificate checks; a redirect is a failure. */
 	i.ssl_connection = (t->tls ? LCCSCF_USE_SSL : 0) | LCCSCF_HTTP_NO_FOLLOW_REDIRECT;
 	i.protocol = t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1";
 	i.local_protocol_name = TAP_PROTOCOL;
@@ -775,13 +725,12 @@ static void open_conn(tap_t *t, uint64_t now, const char *address)
 	t->deadline_ms = now + (uint64_t)t->connect_timeout_ms;
 	set_state(t, TAP_ST_CONNECTING);
 	wsi = lws_client_connect_via_info(&i);
-	/* A failure can be reported from inside the call; the returned pointer then means nothing. */
+	/* A failure can be reported inside this call: the returned pointer then means nothing. */
 	if (!t->conn_live) { return; }
 	if (wsi) {
 		t->wsi = wsi;
 		return;
 	}
-	/* lib/core-net/client/connect.c: NULL without a callback when no wsi could be made */
 	conn_end(t, NULL, "connect failed");
 }
 
@@ -789,9 +738,7 @@ static void begin_drain(tap_t *t, uint64_t now)
 {
 	set_state(t, TAP_ST_DRAINING);
 	t->deadline_ms = now + TAP_DRAIN_MS;
-	/* a receiver that reads nothing never makes the socket writable: cut it off after this */
 	t->hard_deadline_ms = t->deadline_ms + TAP_CLOSE_MS;
-	/* the receiver asked to stop: no more audio */
 	t->drained = t->server_stopped ? TAP_DRAIN_FRAMES : 0;
 	want_write(t);
 }
@@ -824,8 +771,6 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 		return;
 	}
 	if (!was_open && !t->filter_error[0] && cls == TAP_FAIL_NETWORK && t->addr_next + 1 < t->naddr) {
-		/* the next address of the same lookup, at once and unreported: lws does the same with a name it
-		 * looked up itself (lib/core-net/client/connect3.c, dns_sorted_list) */
 		t->addr_next++;
 		t->addr_retry = 1;
 		t->next_connect_ms = now_ms();
@@ -840,7 +785,6 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 						  "audio_tap %s disconnected from %s: %s\n", t->node.name, t->url_redacted, reason);
 	} else {
 		atomic_fetch_add(&tap_globals.connect_failures, 1);
-		/* TLS and refused handshakes: logged once per tap, as they will not change on their own */
 		if (cls == TAP_FAIL_REFUSED ? !t->refused_logged : !t->network_logged) {
 			switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
 							  "audio_tap %s cannot connect to %s: %s\n", t->node.name, t->url_redacted, reason);
@@ -889,9 +833,8 @@ static void established(tap_t *t, struct lws *wsi)
 	t->drained = 0;
 	set_state(t, TAP_ST_OPEN);
 	pthread_mutex_lock(&t->mutex);
-	/* After a start that reached a receiver, what is missing lies before the oldest queued frame. */
 	if (t->start_written) { tap_buffer_mark_gap(t->ring); }
-	/* Queued pause and resume events are replaced by the latest one, sent right after start. */
+	/* Only the latest pause or resume is sent, right after start. */
 	for (i = 0; i < t->ev_count; i++) {
 		tap_ev_t ev = t->events[(t->ev_head + i) % TAP_EVENTS_MAX];
 
@@ -921,10 +864,7 @@ static void established(tap_t *t, struct lws *wsi)
 	lws_callback_on_writable(wsi);
 }
 
-/* The server must select the offered subprotocol. libwebsockets accepts a handshake that selects none
- * and keeps the pre-bound protocol: lib/roles/ws/client-ws.c lws_client_ws_upgrade, the
- * WSI_TOKEN_PROTOCOL check. The header table is still attached here (it is detached after this
- * callback). */
+/* The server must select the offered subprotocol. */
 static int filter(tap_t *t, struct lws *wsi)
 {
 	const char *want = t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1";
@@ -939,12 +879,7 @@ static int filter(tap_t *t, struct lws *wsi)
 	return 0;
 }
 
-/* lws checks the certificate against the Host value cut at its first colon (lib/tls/openssl/openssl-client.c
- * lws_ssl_client_bio_create): for "[::1]:8443" that is "[". So for an IPv6 address in the URL, the module
- * checks the leaf itself at depth 0: it must name exactly that address (X509_check_ip_asc), whatever lws's
- * own check said, so a certificate for "[" is refused too. Only then is lws's name mismatch cleared. Chain,
- * signature, time and every other check stay as OpenSSL decided. 1: refuse. lws honours both answers:
- * lib/tls/openssl/openssl-client.c OpenSSL_client_verify_callback. */
+/* An IPv6 URL's leaf must name exactly that address; keep this override narrow. */
 static int ipv6_name_check(const tap_t *t, X509_STORE_CTX *x)
 {
 	int err = X509_STORE_CTX_get_error(x);
@@ -996,9 +931,6 @@ static int append_headers(tap_t *t, struct lws *wsi, unsigned char **p, size_t l
 	}
 	return rc ? -1 : 0;
 }
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Writing */
 
 static int write_buf(tap_t *t, unsigned char *buf, size_t n, enum lws_write_protocol type)
 {
@@ -1071,7 +1003,6 @@ static int on_writeable(tap_t *t)
 	tap_ev_t ev;
 
 	if (t->close_due) {
-		/* stop is out: close with 1000 */
 		lws_close_reason(t->wsi, LWS_CLOSE_STATUS_NORMAL, NULL, 0);
 		return -1;
 	}
@@ -1095,8 +1026,7 @@ static int on_writeable(tap_t *t)
 		if (write_text(t, build_event(&ev))) { return -1; }
 		goto next;
 	}
-	/* One critical section decides between an event and a frame, so a resume event queued before the
-	 * first frame after it is always sent first. */
+	/* One critical section, so a resume event goes before the frames after it. */
 	pthread_mutex_lock(&t->mutex);
 	if (t->ev_count) {
 		ev = t->events[t->ev_head];
@@ -1120,7 +1050,7 @@ static int on_writeable(tap_t *t)
 			n += TAP_HDR_LEN;
 			tap_hdr_encode(buf, &h);
 		}
-		/* lws_write needs LWS_PRE bytes of headroom before buf: both starts leave at least that. */
+		/* lws_write needs LWS_PRE bytes of headroom before buf. */
 		if (write_buf(t, buf, n, LWS_WRITE_BINARY)) { return -1; }
 		t->last_seq_sent = seq;
 		TAP_COUNT(t, frames_sent, 1);
@@ -1158,9 +1088,6 @@ next:
 	return 0;
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Reading */
-
 static void on_server_text(tap_t *t, const char *msg, size_t len)
 {
 	char reason[TAP_REASON_MAX];
@@ -1172,10 +1099,8 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 		atomic_fetch_add(&tap_globals.server_stops, 1);
 		pthread_mutex_lock(&t->mutex);
 		t->stop_requested = 1;
-		/* the receiver expects its own stop answered with "server" */
 		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "server");
 		pthread_mutex_unlock(&t->mutex);
-		/* a stopped tap no longer blocks a new one of the same name */
 		tap_reg_retire(&tap_globals.reg, &t->node);
 		atomic_store(&t->finished, 1);
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_INFO,
@@ -1184,8 +1109,7 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 		break;
 	case TAP_SRV_OTHER:
 		TAP_COUNT(t, server_messages, 1);
-		/* validated JSON, passed on whole for ESL listeners; never acted on. Capped per tap, so a receiver
-		 * cannot flood FreeSWITCH's event queue. */
+		/* Server messages are passed on, never acted on, and capped per tap. */
 		if (tap_rate_allow(&t->msg_rate, now_ms(), TAP_SERVER_EVENTS_PER_S)) {
 			tap_fire(t, "server_message", msg);
 		} else {
@@ -1202,7 +1126,6 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 static void on_receive(tap_t *t, struct lws *wsi, const void *in, size_t len)
 {
 	if (lws_frame_is_binary(wsi)) {
-		/* v1 is listen only. Counted, logged once, never acted on. */
 		if (lws_is_final_fragment(wsi)) { TAP_COUNT(t, binary_rejected, 1); }
 		if (!t->binary_logged) {
 			t->binary_logged = 1;
@@ -1229,7 +1152,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	tap_t *t;
 
 	if (reason == LWS_CALLBACK_EVENT_WAIT_CANCELLED) {
-		/* broadcast once per vhost and protocol: the work below is safe to repeat */
+		/* Runs once per vhost and protocol: the work must be safe to repeat. */
 		service_pass();
 		return 0;
 	}
@@ -1237,15 +1160,13 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	if (!t) { return 0; }
 	switch (reason) {
 	case LWS_CALLBACK_CONNECTING: {
-		/* A small send buffer keeps backlog in the tap's ring, where it is bounded, dropped oldest first
-		 * and counted, instead of seconds of audio hidden in the kernel. Setting it also stops autotuning. */
 		int fd = (int)(intptr_t)in, size = TAP_SNDBUF;
 
 		(void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
 		return 0;
 	}
 	case LWS_CALLBACK_OPENSSL_PERFORM_SERVER_CERT_VERIFICATION:
-		/* user is the X509_STORE_CTX; 0 keeps OpenSSL's verdict, non-zero refuses */
+		/* User is the X509_STORE_CTX; 0 keeps OpenSSL's verdict, non-zero refuses. */
 		return ipv6_name_check(t, user);
 	case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER:
 		return append_headers(t, wsi, in, len);
@@ -1293,9 +1214,6 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	}
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Service thread */
-
 /* One look at a tap: start it, time it out, ping it, stop it or free it. */
 static void step(tap_t *t, uint64_t now)
 {
@@ -1315,8 +1233,6 @@ static void step(tap_t *t, uint64_t now)
 		if (stop) {
 			finish(t);
 		} else if (now >= t->deadline_ms) {
-			/* connect-timeout-ms covers the lookup too: a hung name never keeps a tap waiting longer. The lookup
-			 * itself runs on until the resolver gives up, and keeps its thread until then. */
 			dns_cancel(t);
 			conn_failed_now(t, "dns timeout");
 		}
@@ -1353,12 +1269,10 @@ static void step(tap_t *t, uint64_t now)
 		break;
 	case TAP_ST_DRAINING:
 		if (now >= t->hard_deadline_ms || now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
-			/* never writable again: no stop can be sent, the call is over for this connection */
 			if (!t->filter_error[0]) { (void)snprintf(t->filter_error, sizeof(t->filter_error), "drain timeout"); }
 			kill_conn(t);
 			break;
 		}
-		/* a receiver too slow to take the drain still gets its stop */
 		if (now >= t->deadline_ms) { t->drained = TAP_DRAIN_FRAMES; }
 		want_write(t);
 		break;
@@ -1370,7 +1284,7 @@ static void step(tap_t *t, uint64_t now)
 		break;
 	}
 
-	/* overrun: at most once per second per tap, from here and never from the media thread */
+	/* Overruns are logged here, never on the media thread. */
 	if (t->state == TAP_ST_DONE) { return; }
 	dropped = frames_dropped(t);
 	if (dropped > t->overrun_reported && now - t->last_overrun_ms >= 1000) {
@@ -1406,8 +1320,7 @@ static void service_pass(void)
 	wakes(now_ms());
 }
 
-/* A read lock on the module while taps exist: `unload` without -f then fails with "Module in use"
- * (src/switch_loadable_module.c do_shutdown, fail_if_busy). Taken and dropped on this thread only. */
+/* A module read lock while taps exist, taken and dropped on this thread only. */
 static void module_lock(size_t taps)
 {
 	switch_thread_rwlock_t *rw = tap_globals.module ? tap_globals.module->rwlock : NULL;
@@ -1454,12 +1367,9 @@ static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
 	return NULL;
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Other threads */
-
 void tap_ws_poke(void)
 {
-	/* NULL until started and after stop; the media and API paths that call this end before stop */
+	/* NULL until started and after stop; its callers end before stop. */
 	if (atomic_load(&ws.running)) { lws_cancel_service(ws.ctx); }
 }
 
@@ -1478,13 +1388,12 @@ switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 		(void)snprintf(err, errlen, "not running");
 		return SWITCH_STATUS_FALSE;
 	}
-	/* the cond waits on CLOCK_MONOTONIC (tap_ws_start), so a wall clock step does not change the bound */
 	clock_gettime(CLOCK_MONOTONIC, &until);
 	ns = (int64_t)until.tv_nsec + (int64_t)RELOAD_WAIT_US * 1000;
 	until.tv_sec += (time_t)(ns / 1000000000);
 	until.tv_nsec = (long)(ns % 1000000000);
 	pthread_mutex_lock(&ws.reload_mutex);
-	/* one reload at a time, including one given up on that the service thread still builds */
+	/* One reload at a time, an abandoned one included. */
 	while (ws.reload != RELOAD_IDLE) {
 		if (pthread_cond_timedwait(&ws.reload_cond, &ws.reload_mutex, &until)) { break; }
 	}
@@ -1501,13 +1410,13 @@ switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 	}
 	r = ws.reload;
 	if (r == RELOAD_ASKED) {
-		/* never taken: withdrawn, and the caller keeps conf */
+		/* Never taken, so the caller keeps conf. */
 		ws.reload = RELOAD_IDLE;
 		ws.reload_conf = NULL;
 		r = RELOAD_FAILED;
 		(void)snprintf(err, errlen, "the service thread did not answer in time");
 	} else if (r == RELOAD_BUSY) {
-		/* taken: the service thread drops what it builds, and wipes and frees conf */
+		/* Taken, so the service thread wipes and frees conf. */
 		ws.reload = RELOAD_ABANDONED;
 		(void)snprintf(err, errlen, "the service thread did not answer in time");
 	} else {
@@ -1523,7 +1432,7 @@ switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 static void teardown(void)
 {
 	if (ws.ctx) {
-		/* Closes what is still open. Its callbacks run here: conn_end marks those taps finished. */
+		/* Its callbacks run here; conn_end marks those taps finished. */
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;
 	}
@@ -1531,12 +1440,12 @@ static void teardown(void)
 		tap_vhost_t *v = ws.vhosts;
 
 		ws.vhosts = v->next;
-		/* the context destroyed the vhosts; their TLS contexts are ours */
+		/* The context destroyed the vhosts; their TLS contexts are ours. */
 		SSL_CTX_free(v->tls);
 		free(v);
 	}
 	dns_free();
-	/* lws keeps the log function process wide: it must not point into unloaded code */
+	/* Restore the log function: it must not point into unloaded code. */
 	lws_set_log_level(LLL_ERR | LLL_WARN, lwsl_emit_stderr);
 	if (ws.inited) {
 		pthread_cond_destroy(&ws.reload_cond);
@@ -1567,10 +1476,9 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 		}
 	}
 	ws.inited = 1;
-	/* process wide, like every lws setting of this kind; restored by teardown */
 	lws_set_log_level(LLL_ERR | LLL_WARN, lws_log);
 	memset(&info, 0, sizeof(info));
-	/* No LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT: see tls_new. FreeSWITCH has initialised OpenSSL. */
+	/* No LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT: its cleanup would end OpenSSL for all of FreeSWITCH. */
 	info.options = LWS_SERVER_OPTION_EXPLICIT_VHOSTS;
 	info.port = CONTEXT_PORT_NO_LISTEN;
 	info.count_threads = 1;
@@ -1579,7 +1487,6 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 	if (!ws.ctx) {
 		(void)snprintf(err, sizeof(err), "cannot create the lws context");
 	} else if (!(ws.vhosts = vhost_new(conf, err, sizeof(err)))) {
-		/* err is set */
 	} else if (dns_start()) {
 		(void)snprintf(err, sizeof(err), "cannot start the resolver threads");
 	} else {
@@ -1611,13 +1518,13 @@ void tap_ws_stop(void)
 		switch_thread_join(&st, ws.thread);
 		ws.thread = NULL;
 	}
-	/* resolvers call lws_cancel_service: they end before the context */
+	/* Resolvers end before the context: they call lws_cancel_service. */
 	dns_join();
 	if (ws.ctx) {
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;
 	}
-	/* wake-ups nobody will serve: a queued tap is never unlinked */
+	/* Drain the wake-ups: a queued tap is never unlinked. */
 	for (n = tap_reg_take_wakes(&tap_globals.reg); n;) {
 		tap_node_t *next = n->wake_next;
 
@@ -1633,14 +1540,3 @@ void tap_ws_stop(void)
 	}
 	teardown();
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

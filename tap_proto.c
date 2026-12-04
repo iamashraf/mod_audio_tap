@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_proto.c -- audio-tap.v1 messages and binary header
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "tap_proto.h"
 #include "tap_text.h"
@@ -61,8 +49,6 @@ int tap_hdr_decode(const uint8_t *in, size_t len, tap_hdr_t *h)
 	return 0;
 }
 
-/* Adds in as a JSON string. SIP fields are not always UTF-8, and one bad byte in a text frame makes
- * the receiver close the connection, so each bad byte becomes U+FFFD. NULL is sent as "". */
 static int add_text(cJSON *obj, const char *key, const char *in)
 {
 	size_t len = in ? strlen(in) : 0, i = 0, o = 0;
@@ -91,7 +77,6 @@ static int add_text(cJSON *obj, const char *key, const char *in)
 	return ok;
 }
 
-/* cJSON keeps numbers as doubles, which round above 2^53, so write the digits ourselves. */
 static int add_u64(cJSON *obj, const char *key, uint64_t v)
 {
 	char num[21]; /* UINT64_MAX has 20 digits */
@@ -150,7 +135,7 @@ char *tap_msg_start(const tap_start_t *s)
 
 		meta = tap_json_object(json, strlen(json));
 		if (meta) { cJSON_AddItemToObject(m, "metadata", meta); }
-		/* Older cJSON returns nothing from the add, and drops the item when it cannot copy the key. */
+		/* An older cJSON drops the item when the add fails: check, and free it. */
 		ok = meta && cJSON_GetObjectItemCaseSensitive(m, "metadata") == meta;
 		if (meta && !ok) { cJSON_Delete(meta); }
 	}
@@ -177,7 +162,7 @@ char *tap_msg_event(const char *event, uint64_t ts_ms, const char *extra_json)
 				break;
 			}
 			item = cJSON_DetachItemViaPointer(extra, extra->child);
-			/* The item already has its key. Appending it as it is cannot fail, adding by key allocates. */
+			/* Append, because adding by key allocates and can fail. */
 			cJSON_AddItemToArray(m, item);
 		}
 		cJSON_Delete(extra);
@@ -194,8 +179,7 @@ char *tap_msg_stop(const char *reason, uint64_t frames_sent, uint64_t frames_dro
 						 add_u64(m, "frames_dropped", frames_dropped));
 }
 
-/* Controls (C0, DEL, C1), line separators and bidi controls, any of which can change how a log line
- * reads. c is one valid UTF-8 character of n bytes. */
+/* Characters that can change how a log line reads. c is one valid UTF-8 character of n bytes. */
 static int unsafe_in_logs(const char *c, size_t n)
 {
 	const unsigned char *p = (const unsigned char *)c;
@@ -207,7 +191,7 @@ static int unsafe_in_logs(const char *c, size_t n)
 		   (v >= 0x2028 && v <= 0x202e) || (v >= 0x2066 && v <= 0x2069);
 }
 
-/* The reason reaches logs and events: replace what is unsafe there, and cut only between characters. */
+/* The reason reaches logs, so unsafe characters are replaced. */
 static void copy_reason(char *out, size_t outlen, const char *in)
 {
 	size_t len = strlen(in), i = 0, o = 0;
@@ -247,7 +231,6 @@ tap_srv_t tap_srv_parse(const char *in, size_t len, size_t max_len, char *reason
 	obj = tap_json_object(text, len);
 	free(text);
 	if (!obj) { return TAP_SRV_INVALID; }
-	/* By hand: cJSON_GetObjectItem ignores case, and a repeated key is ambiguous. */
 	cJSON_ArrayForEach(item, obj)
 	{
 		const cJSON **slot = !strcmp(item->string, "type") ? &type : !strcmp(item->string, "reason") ? &why : NULL;
@@ -268,14 +251,3 @@ done:
 	cJSON_Delete(obj);
 	return result;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
-# Checks for the pure C core (no FreeSWITCH). Each target runs in the tools container.
-# This file is included above the module rule, which must stay the default goal.
 .DEFAULT_GOAL := mod_audio_tap.so
 
 FUZZ_TIME ?= 600
 CORE_IMAGE := localhost/audio-tap-tools
-# The tools image's own user cannot write to build/ on Linux: run as the caller.
 HOST_USER = $(shell id -u):$(shell id -g)
 CORE_RUN = mkdir -p build && podman run --rm --network none --read-only --tmpfs /tmp:exec \
 	--cap-drop all --security-opt no-new-privileges --userns keep-id --user $(HOST_USER) \
 	-v $(CURDIR):/src:ro -v $(CURDIR)/build:/src/build $(CORE_IMAGE) make -f mk/core.mk
 
-# The default gnu dialect is needed: strict -std=c11 would hide explicit_bzero.
 CORE_CFLAGS := -g -O1 -Wall -Wextra -Werror -DTAP_STANDALONE -I.
 CORE_SAN := -fsanitize=address,undefined -fno-sanitize-recover=all
 
@@ -21,8 +17,6 @@ core-image:
 unit: core-image
 	$(CORE_RUN) unit-in
 
-# CJSON=system uses Debian's libcjson. CJSON=fs compiles FreeSWITCH's bundled copy, instrumented,
-# which is what the module links.
 CJSON ?= system
 CJSON_INC_fs := -I/opt/fscjson
 CJSON_LINK_system := -lcjson
@@ -57,14 +51,12 @@ CORE_TESTS := proto buffer options
 
 .PHONY: core-image unit unit-in unit-pass
 
-# One container per target, so `make -j5 fuzz` runs them side by side.
 FUZZ_SRC_hdr := tap_proto.c
 FUZZ_SRC_options := tap_options.c
 FUZZ_SRC_server := tap_proto.c
 FUZZ_LEN_hdr := 64
 FUZZ_LEN_options := 20000
 FUZZ_LEN_server := 8192
-# The header decoder never reaches cJSON, so it has no FreeSWITCH variant.
 FUZZ_FS := fuzz-options-fs fuzz-server-fs
 
 fuzz: fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS)
@@ -97,10 +89,6 @@ lint: core-image
 CORE_SRC := tap_proto.c tap_buffer.c tap_options.c
 # The greps cover every C file, including the ones that need FreeSWITCH to compile.
 LINT_FILES := $(wildcard *.c *.h test/unit/*.c test/fuzz/*.c)
-# Disabled checks, each with its reason:
-#  DeprecatedOrUnsafeBufferHandling asks for the C11 Annex K functions (memcpy_s), which glibc lacks.
-#  easily-swappable-parameters flags the signatures that the public headers fix.
-#  cppcheck's missingIncludeSystem: it analyses these sources without reading system headers.
 TIDY_CHECKS := -*,bugprone-*,cert-*,clang-analyzer-*,security-*,-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,-bugprone-easily-swappable-parameters
 # The flags of the module rule, for gcc warnings that clang does not have.
 GCC_FLAGS := -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security -Werror=format-security \
@@ -125,8 +113,13 @@ lint-in:
 	cppcheck --quiet --error-exitcode=1 --enable=warning,style,performance,portability --inline-suppr \
 		--check-level=exhaustive --suppress=missingIncludeSystem -DTAP_STANDALONE -I. $(CORE_SRC)
 	shellcheck $(wildcard test/*/*.sh)
+	awk -v base=mk/comments.txt -f mk/comments.awk $(sort $(LINT_FILES))
 
-.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format
+# The comment ratchet's baseline. Runs on the host: it writes to the source tree.
+comments-baseline:
+	awk -f mk/comments.awk $(sort $(LINT_FILES)) > mk/comments.txt
+
+.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format comments-baseline
 
 # The private header is not in the root Makefile's HDR list.
 mod_audio_tap.so: tap_text.h

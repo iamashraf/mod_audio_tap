@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Load test (test/integration/load.py): N tone calls held steady, untapped and tapped, in the release and the
-# probe build, and a receiver kill and restart. One fresh FreeSWITCH per case. Every image, volume and
-# container name ends in -load, so a run never touches the shared ones. Results: build/load/<case>.json
 .DEFAULT_GOAL := mod_audio_tap.so
 
 LOAD_RUNTIME := localhost/mod_audio_tap-load:$(FS_VERSION:v%=%)
@@ -12,7 +9,6 @@ LOAD_SECONDS ?= 60
 # Taps per receiver process, and the address receivers listen on.
 LOAD_PER_RECEIVER ?= 50
 LOAD_RX_HOST ?= 127.0.0.1
-# Stop before a case when the host has less memory free than this (macOS memory_pressure), or podman hangs.
 LOAD_MIN_FREE ?= 20
 
 load:
@@ -28,7 +24,6 @@ load:
 		$(MAKE) --no-print-directory load-case $(LOAD_NAMES) LOAD_CASE=$$c || rc=1; \
 	done; $(PODMAN) volume rm -f audio-tap-it-load >/dev/null; exit $$rc
 
-# Two sessions per call: max-sessions and the container's thread limit are raised; info logging, not debug.
 load-case: IT_FS_IMAGE = $(if $(filter probe-%,$(LOAD_CASE)),$(LOAD_PROBE),$(LOAD_RUNTIME))
 load-case: IT_FS_EXTRA = --pids-limit 8192
 load-case: it-setup

@@ -1,27 +1,10 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_probe.h -- where the media callback's time goes (test builds only)
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Built only with -DTAP_PROBE (make probe): splits each media callback's wall time into thread CPU time,
- * time waiting on the run queue, context switches, and the time spent on the tap mutex, the bug read,
- * resampler creation and the wake-up. Release builds compile every macro to nothing.
- *
- * Threads: the per-callback record is on the media thread's stack; the totals are guarded by
- * tap_probe_mutex. Memory: none allocated per callback. */
+/* The timing probe, test builds only; tap_probe_mutex guards the totals. */
 #ifndef TAP_PROBE_H
 #define TAP_PROBE_H
 
@@ -57,14 +40,3 @@ char *tap_probe_json(void);
 #define TAP_PROBE_END(p) (void)0
 #endif
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

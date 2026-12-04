@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-# The module's own pure files join the core checks, and the integration test.
-# Included after core.mk: it adds to core.mk's lists and passes them into the tools container.
 .DEFAULT_GOAL := mod_audio_tap.so
 
 MODULE_PURE := core capture reg
 CORE_TESTS += $(MODULE_PURE)
 CORE_SRC += $(MODULE_PURE:%=tap_%.c)
-# The container runs `make -f mk/core.mk`, which never reads this file: hand the lists over.
 CORE_RUN += CORE_TESTS="$(CORE_TESTS)" CORE_SRC="$(CORE_SRC)"
 
 # The registry under real threads: ThreadSanitizer for races, AddressSanitizer for use after free.
@@ -23,11 +20,7 @@ unit-threads-in:
 
 .PHONY: unit-threads unit-threads-in
 
-# Integration test: the runtime image with a test config, and a runner container in its network
-# namespace. The FreeSWITCH container has no network beyond loopback. Artefacts land in build/it.
-# SSL_CERT_FILE makes the throwaway sys-ca OpenSSL's system store, for test_system_trust_store.
-# IT_CRED is a test-only cred for test_cred_from_environment. DNS goes to 127.0.0.1 (IT_RESOLV), where a test
-# may answer, or swallow queries to make a lookup hang; port 53 needs the namespaced sysctl, no capability.
+# The FreeSWITCH test container has no network beyond loopback; IT_CRED is test-only.
 IT_IMAGE := localhost/audio-tap-it
 IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
@@ -76,10 +69,7 @@ check: unit lint integration
 
 .PHONY: check
 
-# FreeSWITCH under valgrind memcheck through one pass of the module's paths. Report: build/it/memcheck.log
-# -vg keeps modules mapped at shutdown (src/switch_loadable_module.c do_shutdown, SCF_VG), so their frames
-# keep their names in the report. The module is built with -g, so its frames carry file and line.
-# test/integration/vg_gate.py then fails the target on any report that involves the module and is not known.
+# -vg keeps module frames named; vg_gate.py fails on any unknown module report.
 VG_IMAGE := localhost/mod_audio_tap-valgrind:$(FS_VERSION:v%=%)
 VG_DEBUG_IMAGE = $(VG_IMAGE)-debug
 VG_TOOL ?= memcheck
@@ -111,14 +101,10 @@ it-fs:
 
 .PHONY: valgrind helgrind it-fs
 
-# cppcheck on the glue files, against the headers of the base image (FreeSWITCH, lws, OpenSSL).
-# The core lint covers the pure files; these need FreeSWITCH to compile, which the image build does
-# with -Wall -Wextra -Werror. Only findings in our own files count.
 GLUE_SRC := mod_audio_tap.c tap_ws.c
 lint: lint-module
 
 lint-module: core-image
-	@# Timeouts and durations use the monotonic clock: a wall clock step would cut or freeze every tap.
 	@if grep -nE 'switch_(micro_|epoch_)?time_now *\(|CLOCK_REALTIME' $(GLUE_SRC) tap_ws.h | grep -v 'wall clock ok'; then \
 		echo "wall clock in the glue: use tap_mono_us(), or tag the line 'wall clock ok' with a reason"; exit 1; fi
 	rm -rf build/hdr && mkdir -p build/hdr
@@ -135,8 +121,6 @@ lint-module: core-image
 
 .PHONY: lint-module
 
-# Where the media callback's time goes: the module built with -DTAP_PROBE (tap_probe.h), 50 tapped calls,
-# then 50 calls with a bug that only reads and drops (the control). Test build only.
 PROBE_IMAGE := localhost/mod_audio_tap-probe:$(FS_VERSION:v%=%)
 
 probe:
@@ -145,9 +129,6 @@ probe:
 
 .PHONY: probe
 
-# Async DNS experiment: lws built with LWS_WITH_SYS_ASYNC_DNS under memcheck, once with the container's
-# own resolv.conf and once with one reachable IPv4 nameserver. Separate tags: the shipped images and the
-# shared base image are not touched. Reports: build/it/adns-default.log, build/it/adns-local.log
 ADNS_IMAGE := localhost/mod_audio_tap-adns:test
 ADNS_MAKE = $(MAKE) --no-print-directory valgrind RUNTIME_IMAGE=$(ADNS_IMAGE) VG_IMAGE=$(ADNS_IMAGE)-vg \
 	LWS_EXTRA_CMAKE=-DLWS_WITH_SYS_ASYNC_DNS=ON

@@ -4,8 +4,6 @@ FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       clang clang-format clang-tidy libclang-rt-dev llvm cppcheck gcc libc6-dev make libcjson-dev shellcheck
-# The module links FreeSWITCH's bundled cJSON, so the checks also build against that source.
-# FS_COMMIT is the commit of FS_VERSION in versions.env.
 ARG FS_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
 ADD --chmod=644 https://raw.githubusercontent.com/signalwire/freeswitch/${FS_COMMIT}/src/cJSON.c /opt/fscjson/cJSON.c
 ADD --chmod=644 https://raw.githubusercontent.com/signalwire/freeswitch/${FS_COMMIT}/src/include/switch_cJSON.h /opt/fscjson/switch_cJSON.h

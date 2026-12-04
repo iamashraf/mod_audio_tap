@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_core.h -- config, retry, time and message decisions
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Decisions the module makes, kept apart from FreeSWITCH and libwebsockets so they can be tested.
  *
@@ -29,14 +17,11 @@
 #include "tap_options.h"
 
 #define TAP_FRAME_MS 20
-/* A server that accepts and then drops at once would otherwise see a connect every reconnect-min-ms. */
 #define TAP_CONNECTS_PER_MIN 20
-/* Upper bound for max-taps: the service thread keeps a pointer per tap for its walk. */
+/* max-taps bounds the service thread's array of tap pointers. */
 #define TAP_MAX_TAPS_LIMIT 10000
 #define TAP_PATH_MAX 1024
-/* Room for every value plus one byte: a value that fills the buffer may have been cut by the reader. */
 #define TAP_NUM_MAX 16
-/* HTTP Basic user:password from the config. Its base64 stays below the bearer the handshake has room for. */
 #define TAP_CRED_MAX 1024
 
 typedef struct {
@@ -92,7 +77,7 @@ uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap);
 /* At most per_sec calls in each second that starts at the first one: 1 allowed, 0 refused. Counts it. */
 int tap_rate_allow(tap_window_t *w, uint64_t now_ms, unsigned per_sec);
 
-/* xorshift64*. Seed with any value; 0 is replaced. For jitter only, never for secrets. */
+/* xorshift64*; any seed, 0 is replaced. For jitter only, never for secrets. */
 uint32_t tap_rand(uint64_t *state);
 
 /* UTC "2026-12-02T10:00:00.123456Z". 0 or -1. */
@@ -122,14 +107,3 @@ void tap_rx_init(tap_rx_t *rx, size_t max);
 int tap_rx_add(tap_rx_t *rx, const void *data, size_t n, int final);
 void tap_rx_free(tap_rx_t *rx);
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

@@ -53,6 +53,15 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 - The media thread only copies audio. It never blocks, allocates per frame, or touches the network.
 - Use `tap_mono_us()` for every timeout and duration. `make lint` refuses a wall clock read in the glue unless the line says `wall clock ok` with a reason.
 
+## Comments and decisions
+
+A comment states a contract the code cannot show: ownership, return values, preconditions, thread and lock rules. Everything else goes:
+
+- Record a design decision outside the code, in the pull request or your own notes, not in a comment.
+- A line that guards a concurrency, memory-safety or security rule keeps one line stating the rule, such as `/* Never attach once an unload has begun. */`. Do not break such a rule without saying so in the pull request.
+- `make lint` counts comment lines in each C file against `mk/comments.txt` and fails on any change. After deleting comments, run `make comments-baseline` and commit the lower numbers. Shell, Python, Makefiles, Containerfiles and config are not counted.
+- `.claude/skills/delete-comment/SKILL.md` describes the full cleanup and how to prove behaviour did not change.
+
 ## Protocol changes
 
 New message types and fields keep version 1, because receivers ignore what they do not know. Update `docs/PROTOCOL.md`, `test/receiver.py` and its tests in the same change. Anything that breaks an existing receiver needs a new version.

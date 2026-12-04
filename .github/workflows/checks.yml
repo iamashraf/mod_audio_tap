@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-# Runs only on pushes to main that change a path below. Fuzzing, valgrind, helgrind, load and trivy run by hand (CONTRIBUTING.md).
 name: checks
 
 on:
   push:
     branches: [main]
-    # Only files that can change a check result. Add new build or test inputs here.
     paths:
       - "*.c"
       - "*.h"
@@ -39,7 +37,6 @@ jobs:
       - name: Test receiver tests
         run: make receiver-test
 
-  # The FreeSWITCH base image comes from the cache unless its build inputs changed.
   module:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -54,7 +51,6 @@ jobs:
           key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk') }}
       - name: FreeSWITCH base image
         run: make base-cached
-      # Saved here, not at job end, so a later test failure does not throw the build away.
       - if: steps.base.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

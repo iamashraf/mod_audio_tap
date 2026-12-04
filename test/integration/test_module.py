@@ -39,7 +39,6 @@ CRED = "it-user:pa ss:7f3a9c"  # also set in mk/module.mk as IT_CRED, for test_c
 CRED_FORMS = (CRED, CRED.split(":", 1)[1], base64.b64encode(CRED.encode()).decode())
 
 
-# --- helpers ---------------------------------------------------------------------------------------
 
 def wait_for(pred, timeout=15, step=0.1, what="condition"):
     deadline = time.monotonic() + timeout
@@ -202,7 +201,6 @@ def peak(samples, rate):
     return max(range(200, 2001, 10), key=lambda f: power(window, rate, f))
 
 
-# --- fixtures --------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
 def password():
@@ -234,7 +232,6 @@ def reset(fs):
     no_taps(fs)
 
 
-# --- functional checks -----------------------------------------------------------------------------
 
 def test_version_and_usage(fs):
     assert re.fullmatch(r"\d+\.\d+\.\d+", fs.api("audio_tap version"))
@@ -400,7 +397,6 @@ def test_bearer(fs, ev):
     ev.wait("stopped", uuid)
     summary = rx.stop()
     clean(summary)
-    # an attempt cut short by the hangup may have reached the receiver without being reported
     assert rejected_during_wrong <= summary["rejected_401"] <= rejected_during_wrong + 1
     assert TOKEN not in st
     assert TOKEN not in ev.log_text()
@@ -869,9 +865,6 @@ def test_server_stop(fs, ev):
 
 def test_slow_receiver(fs, ev):
     """A receiver 10x slower than real time: overrun events, drops counted, call audio untouched."""
-    # Plain ws: over TLS the receiver's asyncio SSL layer keeps reading ahead (hundreds of KB), so the
-    # slowness would not reach the socket for many seconds. Pongs queue behind the backlog: a long ping
-    # timeout keeps this one connection.
     assert configure(fs, buffer_seconds=1, ping_interval_s=5, ping_timeout_s=30, allow_insecure="true") == "+OK"
     rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "slow"), "--insecure",
                "--slow", "10"])
@@ -1054,7 +1047,6 @@ def test_concurrent_calls(fs, ev):
     assert mean < 1000
 
 
-# --- events, pause, protocol edges -----------------------------------------------------------------
 
 def test_pause_resume_dtmf_hold(fs, ev):
     """Paused audio never leaves; DTMF keyed while paused is suppressed; DTMF and hold are evented once."""
@@ -1072,10 +1064,6 @@ def test_pause_resume_dtmf_hold(fs, ev):
     time.sleep(0.5)
     fs.api(f"uuid_send_dtmf {b_leg} 7")
     time.sleep(0.5)
-    # Hold twice: the event is sent once. Unhold cannot be driven here: a loopback leg never reaches the
-    # HELD call state, so uuid_hold off refuses ("Call is not on hold"), and sendevent with a Unique-ID
-    # goes to the session's queue, not to event handlers (mod_event_socket.c, sendevent). test_sip_hold_unhold
-    # covers unhold over SIP.
     fs.api(f"uuid_hold {uuid}")
     time.sleep(0.5)
     fs.api(f"uuid_hold {uuid}")
@@ -1093,7 +1081,6 @@ def test_pause_resume_dtmf_hold(fs, ev):
     assert [e["digit"] for e in dtmf] == ["7"]
 
 
-# --- SIP through mod_sofia -------------------------------------------------------------------------
 
 CALLER_TONE = OUT / "tone440.wav"
 
@@ -1182,8 +1169,6 @@ def test_sip_hold_unhold(sofia, ev):
     conn, = clean(rx.stop())
     held = [e for e in conn["events"] if e["event"] in ("hold", "unhold")]
     assert [e["event"] for e in held] == ["hold", "unhold"], conn["events"]
-    # Seen here: FreeSWITCH gives the bug no audio while the call is held, so the held time is missing from
-    # the stream and hold and unhold carry the same ts_ms (docs/LIMITS.md).
     assert held[0]["ts_ms"] <= held[1]["ts_ms"]
     rate, (left, _) = channels(conn["wav"])
     tail = left[-2 * rate:]  # the last two seconds, after the unhold
@@ -1200,8 +1185,6 @@ def test_sip_codec_and_ptime_change(sofia, ev):
     assert start(sofia, b, wss(rx.port)) == "+OK"
     ev.wait("connect", b)
     time.sleep(2)
-    # FreeSWITCH logs each codec it sets on a leg. The callee may go back to 20 ms on its own, when the
-    # caller keeps sending 20 ms packets ("Asynchronous PTIME not supported").
     for codec, logged in (("PCMU@30i", "PCMU/8000 30 ms"), ("L16@16000h@20i", "L16/16000 20 ms")):
         before = len(ev.log_text())
         assert sofia.api(f"uuid_media_reneg {a} ={codec}").startswith("+OK")
@@ -1317,7 +1300,7 @@ def test_stop_with_receiver_not_reading(fs, ev):
     assert fs.api(f"audio_tap {uuid} stop") == "+OK"
     stopped = time.monotonic()
     ev.wait("stopped", uuid, timeout=15)
-    assert time.monotonic() - stopped < 8  # drain 2 s + close 2 s, or the ping timeout (3 s here)
+    assert time.monotonic() - stopped < 8  # drain 2 s + close 2 s
     assert exists(fs, uuid)
     no_taps(fs)
     hangup(fs, uuid)
@@ -1412,7 +1395,6 @@ def test_record_session_coexists(fs, ev):
     assert conn["frames"] >= 175
 
 
-# --- lifecycle -------------------------------------------------------------------------------------
 
 def test_hangup_in_every_state(fs, ev):
     """Hang up while connecting, reconnecting, connected, paused and stopping: every tap is freed."""

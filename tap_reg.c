@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_reg.c -- tap registry, lifetime and wake-ups
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "tap_reg.h"
 
@@ -121,7 +109,7 @@ int tap_reg_retire(tap_reg_t *r, tap_node_t *n)
 	return first;
 }
 
-/* Release order: whatever the holder did to the tap happens before the service thread sees the bit. */
+/* Release, so the holder's writes happen before the bit is seen. */
 void tap_reg_release(tap_node_t *n, unsigned hold)
 {
 	atomic_fetch_or_explicit(&n->released, hold, memory_order_release);
@@ -148,7 +136,7 @@ int tap_reg_unlink_if_done(tap_reg_t *r, tap_node_t *n)
 	int done;
 
 	pthread_mutex_lock(&r->mutex);
-	/* Acquire pairs with the release in tap_reg_release and tap_reg_woken. */
+	/* Acquire, pairs with tap_reg_release and tap_reg_woken. */
 	done = n->api_refs == 0 && atomic_load_explicit(&n->released, memory_order_acquire) == TAP_HOLD_ALL &&
 		   !atomic_load_explicit(&n->queued, memory_order_acquire);
 	if (done) {
@@ -184,14 +172,3 @@ size_t tap_reg_count(tap_reg_t *r)
 	pthread_mutex_unlock(&r->mutex);
 	return count;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

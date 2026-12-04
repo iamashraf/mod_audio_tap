@@ -1,4 +1,4 @@
-# Test receiver and its tests. Python 3.14; installed with --require-hashes (see mk/container.mk).
+# Test receiver packages, installed with --require-hashes.
 websockets==17.4 \
     --hash=sha256:c5e970d3996c597186c9dbb6e77a8048737a834ac03cb13186a54999e0e1c31e \
     --hash=sha256:ef03fb4b3685df0ed9dc6a074a090f030345cad2c23c61818da3e08e693a9caa

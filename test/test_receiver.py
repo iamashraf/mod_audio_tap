@@ -123,7 +123,6 @@ def run(r, *messages, **kw):
 NO_STOP = "closed with 1000 without stop"
 
 
-# --- protocol validation ---------------------------------------------------------------------
 
 def test_clean_session_is_summarised_and_written_to_wav(receiver):
     r = receiver()
@@ -536,7 +535,6 @@ def test_the_receivers_stop_must_be_obeyed(receiver, reply, expected):
     assert r.code == 1
 
 
-# --- handshake -------------------------------------------------------------------------------
 
 TOKEN = "s3cret-token"
 
@@ -677,7 +675,6 @@ def test_mtls_accepts_a_client_cert_and_reports_it(receiver, pki):
 @pytest.mark.parametrize("cert", [None, "wrong-client"])
 def test_mtls_rejects(receiver, pki, cert):
     r = tls_receiver(receiver, pki, "--client-ca", str(pki / "ca.crt"))
-    # With TLS 1.3 the client may only see the alert on its first read.
     with pytest.raises((ssl.SSLError, ConnectionError, InvalidHandshake, ConnectionClosed)):
         session(r, tls_context(pki, cert=cert))
     assert r.stop()["connections"] == []
@@ -723,7 +720,6 @@ def test_request_headers_are_reported_without_authorization(receiver):
     assert "authorization" not in conn["headers"] and TOKEN not in json.dumps(r.summary)
 
 
-# --- faults ----------------------------------------------------------------------------------
 
 def ping_answered(ws, timeout=3):
     return ws.ping().wait(timeout)
@@ -734,7 +730,6 @@ def test_stall_stops_reading(receiver):
     with client(r, close_timeout=1) as ws:
         for m in (start_msg(), frame(0), frame(1)):
             ws.send(m)
-        # websockets reads ahead of the application: wait until the receiver says the fault is on.
         r.wait_for("FAULT stall")
         ws.send(frame(2))
         assert not ping_answered(ws, 1)
@@ -820,7 +815,6 @@ def test_sigterm_with_an_open_connection_still_writes_wav_and_summary(receiver):
         assert w.getnframes() == 320
 
 
-# --- audio.drachtio.org compatibility --------------------------------------------------------
 
 DRACHTIO = "audio.drachtio.org"
 

@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_options.h -- start options and URL validation
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Validation of start options, URLs and headers. No FreeSWITCH dependency.
  *
@@ -77,14 +65,3 @@ int tap_url_same_origin(const char *a, const char *b);
 /* Copy for logs and status: userinfo removed and query replaced by "?...". */
 void tap_url_redact(const char *url, char *out, size_t outlen);
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

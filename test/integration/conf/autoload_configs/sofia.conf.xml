@@ -1,5 +1,3 @@
-<!-- SIP for the integration test: two profiles on loopback. "caller" places calls, "callee" takes them
-     into the it context. mod_sofia is not in modules.conf: the SIP tests load it (test_module.py). -->
 <configuration name="sofia.conf" description="SIP for the integration test">
   <global_settings>
     <param name="log-level" value="0"/>

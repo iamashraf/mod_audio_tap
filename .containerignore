@@ -1,4 +1,3 @@
-# Allow list: only what the builder stage copies.
 *
 !Makefile
 !versions.env

@@ -1,23 +1,10 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * mod_audio_tap.c -- module load and unload, API, dialplan application, media bug, config
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Attaches a listen-only media bug to a channel and streams its audio to a WebSocket receiver.
- * Threads, locks and lifetime: tap_ws.h and tap_reg.h. The media bug callback only copies. */
+/* Threads, locks and lifetime rules are in tap_ws.h and tap_reg.h. */
 #include "tap_probe.h"
 #include "tap_proto.h"
 #include "tap_ws.h"
@@ -39,7 +26,7 @@
 #define APP_USAGE "<ws-url|default> [options-json]"
 #define CMD_MAX (TAP_OPTIONS_MAX + TAP_URL_MAX + 512) /* the longest valid start, with room for the words */
 #define TAPS_PER_CALL 16							  /* most taps an event on one call reaches */
-#define SHUTDOWN_BUG_MS 10000  /* every bug must have closed by then, or the module stays loaded */
+#define SHUTDOWN_BUG_MS 10000  /* Every bug must have closed by then, or the module stays loaded. */
 #define SHUTDOWN_DRAIN_MS 3000 /* stop messages and closes, then the rest is cut */
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load);
@@ -52,16 +39,12 @@ static const char *const subclasses[] = {
 	"audio_tap::connect", "audio_tap::connect_failed", "audio_tap::disconnect", "audio_tap::reconnect",
 	"audio_tap::overrun", "audio_tap::server_message", "audio_tap::stopped"};
 
-/* Set when an unload had to leave media bugs attached: the code stays mapped, the state stays live, and a
- * later load would wipe that state under them. Outside tap_globals, so a load cannot clear it. */
+/* Outside tap_globals, so a load cannot wipe state that live bugs still use. */
 static atomic_int stuck;
 
-/* Event handlers, bound at load. Load and shutdown only. */
+/* Event handlers, touched at load and shutdown only. */
 static switch_event_node_t *dtmf_node, *hold_node, *unhold_node;
-static switch_mutex_t *reload_mutex; /* one reload at a time */
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Events */
+static switch_mutex_t *reload_mutex;
 
 void tap_fire(const tap_t *t, const char *what, const char *json)
 {
@@ -76,7 +59,7 @@ void tap_fire(const tap_t *t, const char *what, const char *json)
 	switch_event_fire(&event);
 }
 
-/* Caller holds t->mutex. Pause and resume are never evicted for others: they carry the privacy state. */
+/* Caller holds t->mutex; pause and resume are never evicted. */
 static void queue_event(tap_t *t, tap_ev_t ev)
 {
 	if (t->opt.subprotocol != TAP_SUB_V1) { return; }
@@ -92,7 +75,6 @@ static void queue_event(tap_t *t, tap_ev_t ev)
 			TAP_COUNT(t, events_dropped, 1);
 			return;
 		}
-		/* drop the oldest other event, or, if all are pause and resume, the oldest of those */
 		if (i == t->ev_count) { i = 0; }
 		for (; i + 1 < t->ev_count; i++) {
 			t->events[(t->ev_head + i) % TAP_EVENTS_MAX] = t->events[(t->ev_head + i + 1) % TAP_EVENTS_MAX];
@@ -115,14 +97,13 @@ static void on_channel_event(switch_event_t *event)
 	size_t n, i;
 
 	if (zstr(uuid)) { return; }
-	/* parsed before any tap lock: the media thread waits on that lock */
+	/* Parse before any tap lock: the media thread waits on that lock. */
 	if (dtmf) {
 		const char *d = switch_event_get_header(event, "DTMF-Digit");
 		const char *dur = switch_event_get_header(event, "DTMF-Duration");
 
 		if (!d || !tap_dtmf_digit_ok(d[0]) || d[1]) { return; }
 		digit = d[0];
-		/* DTMF-Duration is in 8 kHz samples (src/switch_channel.c switch_channel_dequeue_dtmf) */
 		duration_ms = dur ? (uint32_t)(strtoul(dur, NULL, 10) / 8) : 0;
 	}
 	n = tap_reg_get_call(&tap_globals.reg, uuid, found, TAPS_PER_CALL);
@@ -133,7 +114,7 @@ static void on_channel_event(switch_event_t *event)
 		pthread_mutex_lock(&t->mutex);
 		if (dtmf) {
 			if (t->paused) {
-				/* digits keyed during a pause are the card number the pause protects */
+				/* No digits while paused. */
 				TAP_COUNT(t, dtmf_suppressed, 1);
 			} else {
 				tap_ev_t ev = {TAP_EV_DTMF, tap_capture_ms(&t->cap), digit, duration_ms};
@@ -154,15 +135,12 @@ static void on_channel_event(switch_event_t *event)
 	}
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Media bug */
-
 typedef struct {
 	tap_t *t;
 	int pushed;
-	uint32_t gen;		  /* pause generation when this callback began */
-	int stale;			  /* a pause or resume came in during the callback */
-	TAP_PROBE_DECL(probe) /* test builds only */
+	uint32_t gen; /* pause generation when this callback began */
+	int stale;	  /* a pause or resume came in during the callback */
+	TAP_PROBE_DECL(probe)
 } push_ctx_t;
 
 /* Under t->mutex, from tap_capture_feed. */
@@ -183,8 +161,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	switch_status_t status;
 
 	frame.data = t->raw;
-	/* switch_core_media_bug_read checks buflen against one channel's bytes but writes both channels in
-	 * stereo (src/switch_core_media_bug.c switch_core_media_bug_read, memcpy of bytes * 2): give it half. */
+	/* Pass half the buffer: in stereo the bug read writes twice what it checks. */
 	frame.buflen = sizeof(t->raw) / 2;
 	TAP_PROBE_T0(read0);
 	status = switch_core_media_bug_read(bug, &frame, fill);
@@ -199,9 +176,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	samples = frame.datalen / 2 / channels;
 	if ((int)frame.rate != t->opt.rate) {
 		if (!t->resampler || t->resampler_from != (int)frame.rate) {
-			/* The one allocation on this thread: at the first frame and when the codec rate changes, never
-			 * per frame. Sized for the largest read, so processing never reallocates
-			 * (src/switch_resample.c switch_resample_process). */
+			/* The one allocation on this thread, never per frame. */
 			TAP_PROBE_T0(create0);
 
 			if (t->resampler) { switch_resample_destroy(&t->resampler); }
@@ -222,7 +197,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	TAP_PROBE_T0(lock0);
 	pthread_mutex_lock(&t->mutex);
 	TAP_PROBE_ADD(&ctx->probe, lock, lock0);
-	/* Read outside the lock: a pause and resume in between would make it look like post-resume audio. */
+	/* Sample the pause generation before the unlocked read. */
 	ctx->stale = tap_capture_feed_at(&t->cap, ctx->gen, pcm, samples, push_frame, ctx) != 0;
 	pthread_mutex_unlock(&t->mutex);
 	return !ctx->stale;
@@ -247,7 +222,7 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.t = t;
-	/* finished: the receiver stopped the tap or it gave up; returning false prunes the bug */
+	/* finished: the receiver stopped the tap or it gave up. Returning false prunes the bug. */
 	if (atomic_load(&t->finished)) { return SWITCH_FALSE; }
 	TAP_PROBE_BEGIN(&ctx.probe);
 	TAP_PROBE_T0(lock0);
@@ -257,8 +232,7 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 	t->flush_bug = 0;
 	ctx.gen = tap_capture_gen(&t->cap);
 	pthread_mutex_unlock(&t->mutex);
-	/* A packet larger than our buffer is refused by the core every time and would pile up in the bug
-	 * (src/switch_core_media_bug.c switch_core_media_bug_read, "frame buffer too small"): drop it, count it. */
+	/* Drop and count a packet larger than the buffer, or it piles up in the bug. */
 	switch_core_session_get_read_impl(switch_core_media_bug_get_session(bug), &impl);
 	if (impl.decoded_bytes_per_packet > sizeof(t->raw) / 2) {
 		atomic_fetch_add(&tap_globals.format_errors, 1);
@@ -266,21 +240,16 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 		return SWITCH_TRUE;
 	}
 	if (flush) {
-		/* After a resume: what the bug still holds, and the resampler's history, were captured while
-		 * paused. The bug's mutexes are recursive, and this callback runs holding the read one
-		 * (src/switch_core_media_bug.c switch_core_media_bug_add, SWITCH_MUTEX_NESTED). The resampler is
-		 * made again at the next frame: an allocation once per resume. */
+		/* After a resume, flush the bug and the resampler: they hold paused audio. */
 		switch_core_media_bug_flush(bug);
 		if (t->resampler) { switch_resample_destroy(&t->resampler); }
 	}
-	/* As record_session reads (src/switch_ivr_async.c record_callback, SWITCH_ABC_TYPE_READ_PING): the
-	 * first read may pad a direction that has nothing yet, the rest only take aligned pairs. Read until
-	 * empty, also while paused, so paused audio is consumed here and never comes out later. */
+	/* Read until empty, also while paused, so paused audio never comes out later. */
 	if (bug_take(t, bug, SWITCH_FALSE, &ctx)) {
 		while (bug_take(t, bug, SWITCH_TRUE, &ctx)) {}
 	}
 	if (ctx.stale) {
-		/* what is left was read with the old generation's audio around it: empty it now */
+		/* Empty what was read with the old generation's audio around it. */
 		switch_core_media_bug_flush(bug);
 		if (t->resampler) { switch_resample_destroy(&t->resampler); }
 	}
@@ -295,10 +264,10 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 #ifdef TAP_PROBE
 #include <sys/resource.h>
 #ifndef RUSAGE_THREAD
-#define RUSAGE_THREAD 1 /* Linux; glibc only names it under _GNU_SOURCE */
+#define RUSAGE_THREAD 1
 #endif
 
-/* Test builds only. Guarded by tap_probe_mutex. */
+/* Test builds only; guarded by tap_probe_mutex. */
 static pthread_mutex_t tap_probe_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	uint64_t calls, over_1ms, over_10ms, over_50ms;
@@ -408,7 +377,6 @@ char *tap_probe_json(void)
 	return out;
 }
 
-/* The control: a bug that reads the same frames and throws them away. */
 static switch_bool_t control_callback(switch_media_bug_t *bug, void *user_data, switch_abc_type_t type)
 {
 	int16_t data[SWITCH_RECOMMENDED_BUFFER_SIZE];
@@ -451,7 +419,7 @@ static void probe_control(const char *uuid, switch_stream_handle_t *stream)
 }
 #endif
 
-/* Runs once, on any thread, after the last media callback (the core holds the bug list write lock). */
+/* Runs once, after the last media callback, under the core's bug list write lock. */
 static void bug_close(tap_t *t)
 {
 	if (t->resampler) { switch_resample_destroy(&t->resampler); }
@@ -464,7 +432,7 @@ static void bug_close(tap_t *t)
 	}
 	pthread_mutex_unlock(&t->mutex);
 	tap_ws_wake(t);
-	/* last access to t from this side */
+	/* Last access to t from this side. */
 	tap_reg_release(&t->node, TAP_HOLD_BUG);
 }
 
@@ -483,7 +451,7 @@ static switch_bool_t bug_callback(switch_media_bug_t *bug, void *user_data, swit
 	}
 }
 
-/* Removes the bug of t if it still has one; its CLOSE callback runs on this thread. */
+/* Removes the bug of t if it still has one. Its CLOSE callback runs on this thread. */
 static void remove_bug(tap_t *t)
 {
 	switch_core_session_t *session;
@@ -493,8 +461,7 @@ static void remove_bug(tap_t *t)
 	bug = t->bug;
 	pthread_mutex_unlock(&t->mutex);
 	if (!bug) { return; }
-	/* The read lock keeps the session, and with it the bug's pool memory, alive. If the bug was pruned
-	 * meanwhile, remove finds nothing (src/switch_core_media_bug.c switch_core_media_bug_remove). */
+	/* The session read lock keeps the bug's pool memory alive. */
 	session = switch_core_session_locate(t->node.uuid);
 	if (!session) { return; }
 	switch_core_media_bug_remove(session, &bug);
@@ -513,9 +480,6 @@ static void request_stop(tap_t *t, const char *reason)
 	tap_ws_wake(t);
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Start */
-
 static int word_ok(const char *s, size_t max, const char *extra)
 {
 	size_t i, n = strlen(s);
@@ -527,7 +491,7 @@ static int word_ok(const char *s, size_t max, const char *extra)
 	return 1;
 }
 
-/* A bearer token from a channel variable: printable ASCII without spaces, as in the options. */
+/* A channel bearer is header-safe, as in the options. */
 static int token_ok(const char *s)
 {
 	size_t i, n = strlen(s);
@@ -539,10 +503,7 @@ static int token_ok(const char *s)
 	return 1;
 }
 
-/* audio_tap_bearer from the channel's own variables. switch_channel_get_variable falls back to a global
- * variable of that name (src/switch_channel.c switch_channel_get_variable_dup), which any event socket user can
- * read with global_getvar, so it is not used. Names match in any letter case, as FreeSWITCH matches them
- * (src/switch_event.c switch_event_get_header_ptr). Every copy made here is wiped. 1: *out holds a value. */
+/* 1: *out holds a value. The channel's own audio_tap_bearer only, never a global; copies are wiped. */
 static int channel_bearer(switch_channel_t *channel, char *out, size_t len)
 {
 	switch_event_t *vars = NULL;
@@ -562,11 +523,7 @@ static int channel_bearer(switch_channel_t *channel, char *out, size_t len)
 	return found;
 }
 
-static void copy_label(char *out, size_t len, const char *in)
-{
-	/* SIP values: cut, and sent as JSON strings (tap_msg_start makes them valid UTF-8) */
-	(void)snprintf(out, len, "%s", in ? in : "");
-}
+static void copy_label(char *out, size_t len, const char *in) { (void)snprintf(out, len, "%s", in ? in : ""); }
 
 /* A started_at that no other tap has: time in microseconds, moved on by one if taken. */
 static int64_t unique_start_us(void)
@@ -595,7 +552,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	tap_t *t = NULL;
 	int channels, rc, send_cred = 0;
 	switch_status_t status = SWITCH_STATUS_FALSE;
-	const char *withheld = NULL; /* logged only once the start can no longer be refused */
+	const char *withheld = NULL;
 	char var_bearer[TAP_BEARER_MAX + 2];
 	int global_bearer = 0;
 
@@ -632,12 +589,12 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 			}
 			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", var_bearer);
 		} else if (!zstr(switch_channel_get_variable(channel, "audio_tap_bearer"))) {
-			/* only a global (or scope) variable: never sent, and not a reason to refuse the start */
+			/* A global or scope variable is never sent, and does not refuse the start. */
 			global_bearer = 1;
 		}
 		if (!opt.bearer[0] && conf->auth_bearer[0]) {
 			if (tap_url_same_origin(url_text, conf->default_url)) {
-				/* the config token only goes to default-url's scheme, host and port */
+				/* The config token only goes to default-url's origin. */
 				(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", conf->auth_bearer);
 			} else {
 				withheld = conf->default_url[0] ? "the URL's scheme, host or port is not default-url's"
@@ -646,8 +603,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		}
 	}
 	if (tap_url_parse(url_text, &url, err, errlen)) { goto refused; }
-	/* lws keeps the name it verifies in 128 bytes and would check a cut one
-	 * (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create) */
+	/* lws checks at most 128 bytes of the name: refuse a longer one. */
 	if (strlen(url.host) > 127) {
 		(void)snprintf(err, errlen, "host name longer than 127 characters");
 		goto refused;
@@ -656,12 +612,12 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
 		goto refused;
 	}
-	/* from the options or audio_tap_bearer; the config one only goes to a wss:// default-url's origin */
+	/* The config bearer only goes to a wss:// default-url's origin. */
 	if (!url.tls && opt.bearer[0]) {
 		(void)snprintf(err, errlen, "a bearer token is never sent over ws://: use wss://");
 		goto refused;
 	}
-	/* the config cred, unless the start has its own bearer: only to default-url's origin, and only over TLS */
+	/* The config cred only to default-url's origin, only over TLS, never with a start bearer. */
 	if (conf->cred[0] && !opt.bearer[0]) {
 		if (!conf->default_url[0]) {
 			withheld = "default-url is not set";
@@ -679,7 +635,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		(void)snprintf(err, errlen, "out of memory");
 		goto refused;
 	}
-	/* the tap owns the options from here: its free wipes them */
+	/* The tap owns the options from here, and its free wipes them. */
 	t->opt = opt;
 	memset(&opt, 0, sizeof(opt));
 	if (send_cred) { (void)snprintf(t->cred, sizeof(t->cred), "%s", conf->cred); }
@@ -723,9 +679,9 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	} else if (t->opt.mix == TAP_MIX_MONO_AGENT) {
 		flags |= SMBF_WRITE_STREAM;
 	} else {
-		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM; /* mixed by the core */
+		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM;
 	}
-	/* an unload that began after the first check: never attach (the unload also retries its stops) */
+	/* Never attach once an unload has begun. */
 	if (!atomic_load(&tap_globals.accepting) || switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback,
 																		  t, 0, flags, &bug) != SWITCH_STATUS_SUCCESS) {
 		(void)snprintf(err, errlen, "cannot attach the media bug");
@@ -734,7 +690,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		t->bug_closed = 1;
 		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "error");
 		pthread_mutex_unlock(&t->mutex);
-		/* no bug, so nothing will close it: give its hold up here and let the service thread free it */
+		/* No bug, so nothing will close it: give its hold up here. */
 		tap_ws_wake(t);
 		tap_reg_release(&t->node, TAP_HOLD_BUG);
 		tap_reg_put(&tap_globals.reg, &t->node);
@@ -742,7 +698,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		goto refused;
 	}
 	pthread_mutex_lock(&t->mutex);
-	/* a hangup can close the bug before this line */
+	/* A hangup can close the bug before this line. */
 	if (!t->bug_closed) { t->bug = bug; }
 	pthread_mutex_unlock(&t->mutex);
 	atomic_fetch_add(&tap_globals.started, 1);
@@ -774,9 +730,6 @@ done:
 	return status;
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Status and stats */
-
 static char *status_json(tap_t *t)
 {
 	cJSON *o = cJSON_CreateObject();
@@ -790,7 +743,7 @@ static char *status_json(tap_t *t)
 	int paused;
 
 	if (!o) { return NULL; }
-	/* copy under the lock, build after: the media thread waits on this lock */
+	/* Copy under the lock, build after: the media thread waits on this lock. */
 	pthread_mutex_lock(&t->mutex);
 	state = tap_state_name(t);
 	paused = t->paused;
@@ -876,17 +829,13 @@ static char *stats_json(void)
 	return out;
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Config */
-
 static switch_status_t check_file(const char *path, const char *param, int secret, char *err, size_t errlen)
 {
 	const char *why = NULL;
 	int fd;
 
 	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
-	/* An early answer at load and reload. Each file is checked again on the descriptor it is read from
-	 * (tap_ws.c tls_new), so a file swapped in between is refused or not used. */
+	/* An early answer; each file is checked again on the descriptor it is read from. */
 	fd = tap_open_checked(path, secret, &why);
 	if (fd >= 0) { close(fd); }
 	if (why) {
@@ -896,8 +845,7 @@ static switch_status_t check_file(const char *path, const char *param, int secre
 	return SWITCH_STATUS_SUCCESS;
 }
 
-/* A secret from its file param into the inline param's buffer, read from the descriptor that was checked
- * like the client key. Errors name the params, never the content. */
+/* A secret file into the inline param's buffer. Read from the checked descriptor, never quoted. */
 static switch_status_t read_secret(const char *path, const char *param, const char *twin, char *buf, size_t size,
 								   char *err, size_t errlen)
 {
@@ -922,9 +870,6 @@ static switch_status_t read_secret(const char *path, const char *param, const ch
 	return SWITCH_STATUS_SUCCESS;
 }
 
-/* Reads audio_tap.conf through switch_xml_config into fixed buffers, then validates it all here:
- * switch_xml_config replaces a bad value with the default and carries on (src/switch_xml_config.c
- * switch_xml_config_parse_event), and an unknown name would go unnoticed. */
 static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 {
 	tap_conf_raw_t *raw = calloc(1, sizeof(*raw));
@@ -983,7 +928,7 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 			count += !strcmp(name, switch_xml_attr_soft(other, "name"));
 		}
 		if (i == N || count > 1) {
-			/* names are not secret; values are never quoted */
+			/* Errors name parameters, never quote values. */
 			(void)snprintf(err, errlen, "%s parameter \"%.64s\" in %s", i == N ? "unknown" : "repeated", name,
 						   CONF_FILE);
 			switch_xml_free(xml);
@@ -1038,7 +983,6 @@ static switch_status_t reload(char *err, size_t errlen)
 	}
 	switch_mutex_lock(reload_mutex);
 	status = read_config(conf, err, errlen);
-	/* new TLS material for new connections; open ones keep theirs until they reconnect */
 	if (status == SWITCH_STATUS_SUCCESS) { status = tap_ws_reload(conf, err, errlen); }
 	if (status == SWITCH_STATUS_SUCCESS) {
 		pthread_mutex_lock(&tap_globals.conf_mutex);
@@ -1047,16 +991,13 @@ static switch_status_t reload(char *err, size_t errlen)
 	}
 	switch_mutex_unlock(reload_mutex);
 	if (status == SWITCH_STATUS_TIMEOUT) {
-		/* the service thread owns conf now, and wipes and frees it (tap_ws_reload) */
+		/* The service thread owns conf now, and wipes and frees it. */
 		return SWITCH_STATUS_FALSE;
 	}
 	explicit_bzero(conf, sizeof(*conf));
 	free(conf);
 	return status;
 }
-
-/* ------------------------------------------------------------------------------------------------ */
-/* API and application */
 
 /* Splits off the next space separated word. NULL when none is left. */
 static char *next_word(char **p)
@@ -1094,7 +1035,6 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 			stream->write_function(stream, "-ERR no such channel\n");
 			return;
 		}
-		/* name here is the URL, why the options */
 		if (start_tap(session, name, why, err, sizeof(err)) == SWITCH_STATUS_SUCCESS) {
 			stream->write_function(stream, "+OK\n");
 		} else {
@@ -1120,7 +1060,6 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 		if (*why && !word_ok(why, TAP_REASON_MAX - 1, "_.:-")) {
 			stream->write_function(stream, "-ERR reason: up to 63 of A-Z a-z 0-9 _ . : -\n");
 		} else {
-			/* a new tap of this name may start at once, while this one drains */
 			tap_reg_retire(&tap_globals.reg, &t->node);
 			request_stop(t, *why ? why : "api");
 			stream->write_function(stream, "+OK\n");
@@ -1136,7 +1075,6 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 				tap_capture_pause(&t->cap);
 				t->ever_paused = 1;
 			} else {
-				/* before capture restarts: the first frame after the resume carries the gap flag */
 				tap_buffer_mark_resume(t->ring);
 				t->flush_bug = 1;
 				tap_capture_resume(&t->cap);
@@ -1200,7 +1138,7 @@ SWITCH_STANDARD_API(audio_tap_api)
 	} else {
 		stream->write_function(stream, "-USAGE: %s\n", USAGE);
 	}
-	/* the options may hold a token */
+	/* Wipe the command copy: the options may hold a token. */
 	explicit_bzero(buf, strlen(cmd));
 	free(buf);
 	return SWITCH_STATUS_SUCCESS;
@@ -1226,9 +1164,6 @@ SWITCH_STANDARD_APP(audio_tap_app)
 	}
 }
 
-/* ------------------------------------------------------------------------------------------------ */
-/* Load and unload */
-
 static void free_subclasses(size_t count)
 {
 	size_t i;
@@ -1238,7 +1173,7 @@ static void free_subclasses(size_t count)
 
 static void unbind_events(void)
 {
-	/* unbind waits for handlers in flight (src/switch_event.c switch_event_unbind takes RWLOCK) */
+	/* Unbind waits for handlers in flight. */
 	if (dtmf_node) { switch_event_unbind(&dtmf_node); }
 	if (hold_node) { switch_event_unbind(&hold_node); }
 	if (unhold_node) { switch_event_unbind(&unhold_node); }
@@ -1257,7 +1192,6 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 						  "mod_audio_tap not loaded: an earlier unload left media bugs attached; restart FreeSWITCH\n");
 		return SWITCH_STATUS_FALSE;
 	}
-	/* a load after an unload starts from nothing */
 	memset(&tap_globals, 0, sizeof(tap_globals));
 	dtmf_node = hold_node = unhold_node = NULL;
 	tap_globals.pool = pool;
@@ -1276,7 +1210,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	explicit_bzero(conf, sizeof(*conf));
 	free(conf);
 
-	/* before the service thread starts: it reads the module's lock */
+	/* Before the service thread starts: it reads the module's lock. */
 	*module_interface = switch_loadable_module_create_module_interface(pool, modname);
 	tap_globals.module = *module_interface;
 	for (i = 0; i < sizeof(subclasses) / sizeof(*subclasses); i++) {
@@ -1320,8 +1254,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	return SWITCH_STATUS_SUCCESS;
 }
 
-/* Asks every tap whose bug has not closed to stop, again on each call: a start racing the unload may
- * have listed its tap, or attached its bug, after the previous call. Returns how many are still open. */
+/* Returns how many bugs are still open. Asks again on each call: starts may race the unload. */
 static size_t stop_open_bugs(void)
 {
 	tap_node_t **all = malloc(sizeof(*all) * TAP_MAX_TAPS_LIMIT);
@@ -1365,14 +1298,3 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown)
 	explicit_bzero(&tap_globals.conf, sizeof(tap_globals.conf));
 	return SWITCH_STATUS_SUCCESS;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

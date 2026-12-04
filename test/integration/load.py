@@ -24,7 +24,7 @@ CASE = os.environ["LOAD_CASE"]
 BUILD, N = CASE.rsplit("-", 1)[0], int(CASE.rsplit("-", 1)[1])
 SECONDS = float(os.environ.get("LOAD_SECONDS", "60"))
 PER_RECEIVER = int(os.environ.get("LOAD_PER_RECEIVER", "50"))
-RX_HOST = os.environ.get("LOAD_RX_HOST", "127.0.0.1")  # localhost is ::1 first in the container
+RX_HOST = os.environ.get("LOAD_RX_HOST", "127.0.0.1")
 OUTAGE = 3.0  # storm: seconds with no receiver, under buffer-seconds (5)
 TICK = os.sysconf("SC_CLK_TCK")
 FS_PID = 1
@@ -34,7 +34,6 @@ def log(*args):
     print(f"[{time.strftime('%H:%M:%S')}] {CASE}:", *args, file=sys.stderr, flush=True)
 
 
-# --- /proc ---------------------------------------------------------------------------------------
 
 def cpu_s(path):
     """utime + stime in seconds from a /proc stat file (fields 14 and 15)."""
@@ -105,7 +104,6 @@ class Events(threading.Thread):
         return {e[2] for e in self.get(name, since)}
 
 
-# --- measurements --------------------------------------------------------------------------------
 
 class Case:
     def __init__(self, fs, ev):

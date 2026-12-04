@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_core.c -- config, retry, time and message decisions
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "tap_core.h"
 
@@ -27,14 +15,13 @@
 
 #define MINUTE_MS 60000
 
-/* Errors are fixed strings that name the parameter: a value could be a token. */
+/* Errors name the parameter, never quote a value. */
 static int fail(char *err, size_t errlen, const char *why)
 {
 	if (err && errlen) { (void)snprintf(err, errlen, "%s", why); }
 	return -1;
 }
 
-/* A value that fills its buffer may have been cut short by the config reader. */
 static int fits(const char *value, size_t size) { return strnlen(value, size) < size - 1; }
 
 /* Decimal digits only, in lo..hi. Empty takes def. */
@@ -57,12 +44,10 @@ static int number(const char *value, size_t size, int def, long lo, long hi, int
 	return 0;
 }
 
-/* The words FreeSWITCH's switch_true and switch_false accept, pairwise. */
 static const char *const bool_yes[] = {"true", "yes", "on", "enabled", "active", "allow", "1"};
 static const char *const bool_no[] = {"false", "no", "off", "disabled", "inactive", "deny", "0"};
 _Static_assert(sizeof(bool_yes) == sizeof(bool_no), "one loop walks both");
 
-/* Empty takes def. */
 static int boolean(const char *value, size_t size, int def, int *out)
 {
 	size_t i;
@@ -115,7 +100,7 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 	if (boolean(raw->allow_insecure, sizeof(raw->allow_insecure), 0, &out->allow_insecure)) {
 		return fail(err, errlen, "invalid allow-insecure");
 	}
-	/* Turning verification off would need lws flags that skip the certificate or hostname check. */
+	/* Certificate and hostname checks are always on. */
 	if (boolean(raw->tls_verify, sizeof(raw->tls_verify), 1, &verify) || !verify) {
 		return fail(err, errlen, "tls-verify must be true");
 	}
@@ -131,7 +116,7 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 		return fail(err, errlen, "auth-bearer is too long");
 	}
 	for (i = 0; out->auth_bearer[i]; i++) {
-		/* the token goes into a header line: printable ASCII without spaces, as tap_options.c requires */
+		/* A token is header-safe: printable ASCII, no spaces. */
 		if ((unsigned char)out->auth_bearer[i] < 0x21 || (unsigned char)out->auth_bearer[i] > 0x7e) {
 			return fail(err, errlen, "auth-bearer has a character a header cannot carry");
 		}
@@ -147,7 +132,7 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 	if (out->cred[0] && !strchr(out->cred, ':')) { return fail(err, errlen, "cred must be user:password"); }
 	if (out->cred[0] == ':') { return fail(err, errlen, "cred needs a user before the colon"); }
 	if (out->cred[0] && out->auth_bearer[0]) { return fail(err, errlen, "cred and auth-bearer cannot both be set"); }
-	/* config secrets go only to default-url's origin: a ws:// one would send them in clear text */
+	/* Config secrets only to default-url's origin, only over wss://. */
 	if ((out->cred[0] || out->auth_bearer[0]) && !strncmp(out->default_url, "ws://", 5)) {
 		return fail(err, errlen, "auth-bearer and cred are never sent over ws://: default-url must be wss://");
 	}
@@ -206,16 +191,13 @@ int tap_conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, size_t
 {
 	int rc = conf_parse(raw, out, err, errlen);
 
-	/* a failed parse may have copied the token already */
+	/* Wipe secrets after a failed parse. */
 	if (rc) { explicit_bzero(out, sizeof(*out)); }
 	return rc;
 }
 
 tap_fail_t tap_fail_class(const char *e)
 {
-	/* lib/roles/ws/client-ws.c lws_client_ws_upgrade: "HS: ..." for every refused upgrade, 401 included,
-	 * and for our filter. lib/tls/openssl/openssl-client.c: "tls: ..." and "server's cert ...". A broken
-	 * network gives other texts ("connect failed", "timeout", DNS). */
 	if (!e) { return TAP_FAIL_NETWORK; }
 	if (!strncmp(e, "HS: ", 4) || !strncmp(e, "tls: ", 5) || !strncmp(e, "server's cert", 13)) {
 		return TAP_FAIL_REFUSED;
@@ -362,14 +344,3 @@ void tap_rx_free(tap_rx_t *rx)
 	rx->buf = NULL;
 	rx->len = 0;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

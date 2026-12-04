@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Throwaway PKI for tests. Usage: gen.sh <outdir> [server-SANs]
+# Usage: gen.sh <outdir> [server-SANs]. A throwaway test PKI; never commit the output.
 # ca, server, client: the good chain. wrong-ca, wrong-client: an unrelated CA and a client it signed.
 # wrong-host: signed by the good CA for another name. sys-ca, sys-server: a CA for the system store test
 # (SSL_CERT_FILE) and a server it signed. v4-only: signed by the good CA for 127.0.0.1 but not ::1.
 # bracket: signed by the good CA for the name "[", which libwebsockets checks for any IPv6 address.
 # rsa-server: the server names on an RSA key, for cipher suite tests. rx-test: only DNS:rx.test, which the
-# DNS tests resolve to 127.0.0.1. Never commit the output.
+# DNS tests resolve to 127.0.0.1.
 set -eu
 out=${1:?usage: gen.sh <outdir> [server-SANs]}
 san=${2:-DNS:localhost,IP:127.0.0.1,IP:::1}

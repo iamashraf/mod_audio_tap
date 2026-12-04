@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_proto.h -- audio-tap.v1 messages and binary header
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* audio-tap.v1 wire format. Normative text: docs/PROTOCOL.md. No FreeSWITCH dependency.
  *
@@ -60,14 +48,3 @@ typedef enum { TAP_SRV_INVALID = -1, TAP_SRV_STOP = 0, TAP_SRV_OTHER = 1 } tap_s
  * missing or non-string "type", and non-string "reason" on stop. */
 tap_srv_t tap_srv_parse(const char *in, size_t len, size_t max_len, char *reason, size_t reason_len);
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

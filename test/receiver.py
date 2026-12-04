@@ -42,9 +42,8 @@ EVENTS = ("pause", "resume", "dtmf", "hold", "unhold")
 MAX_MESSAGE = 64 * 1024  # the largest audio frame is 3856 bytes; start carries up to 16 KiB of options
 MAX_LISTED = 100         # violations, events and ignored messages kept per connection; all are counted
 SECRET_HEADERS = ("authorization", "cookie", "proxy-authorization")
-SMALL_RCVBUF = 8192      # so a stalled or slow receiver pushes back on the client within seconds
+SMALL_RCVBUF = 8192
 FRAME_MS = 20            # one seq step is at least this much of ts_ms
-# After these the client is entitled to give up on the connection in any way it likes.
 DEAD_PEER_FAULTS = ("no-pong", "stall", "drop")
 ANNOUNCE = "reconnect after a pause: pause or resume event not sent right after start"
 
@@ -91,7 +90,6 @@ class Tap:
         self.held = False      # None after a reconnect: hold changes may have been lost
 
     def captured_while_paused(self, ts_ms):
-        # A frame at or before the pause time was captured first and may still be in flight.
         if self.pause_ts is not None and ts_ms > self.pause_ts:
             return True
         return any(begin < ts_ms < end for begin, end in self.pauses)
@@ -138,7 +136,6 @@ class Connection:
         if len(self.violations) < MAX_LISTED:
             self.violations.append(text)
 
-    # --- client messages -------------------------------------------------------------------
 
     def on_message(self, message):
         if self.stop is not None:
@@ -175,7 +172,6 @@ class Connection:
         elif self.start is None:
             self.violate(f"{kind if kind in ('event', 'stop') else repr(kind[:32])} before start")
         elif kind not in ("event", "stop"):
-            # Forward compatibility: receivers ignore unknown types.
             self.ignored_count += 1
             if len(self.ignored) < MAX_LISTED:
                 self.ignored.append(msg)
@@ -239,7 +235,6 @@ class Connection:
         key = (str(msg.get("call_uuid")), str(msg.get("tap")))
         tap = self.receiver.taps.get(key)
         if tap is None or tap.stopped:
-            # After the receiver's stop only a new tap may follow: not resumed, with its own started_at.
             if tap is not None and tap.server_stopped and (
                     resumed is True or msg.get("started_at") == tap.started_at):
                 self.violate("start: reconnect after the receiver's stop")
@@ -268,7 +263,6 @@ class Connection:
         resumed, last_seq = msg.get("resumed"), msg.get("last_seq")
         if resumed is False:
             self.violate("start: reconnect without resumed")
-        # The client may have written more than arrived here, never less.
         elif tap.last_seq is not None and (not is_uint(last_seq, 32) or last_seq < tap.last_seq):
             self.violate(f"start: last_seq {last_seq} is behind received seq {tap.last_seq}")
         self.first_after_resume = True
@@ -303,7 +297,6 @@ class Connection:
     def on_event_time(self, event, ts_ms, repeated, first):
         tap = self.tap
         if repeated and event in ("pause", "resume"):
-            # The repeat is the latest one sent: the same as seen here, or a newer one that was lost.
             kind, last = tap.latest
             if ts_ms < last or (ts_ms == last and (kind, event) == ("resume", "pause")):
                 self.violate(f"event: {event} at ts_ms {ts_ms} is older than the last pause or resume (ts_ms {last})")
@@ -321,8 +314,6 @@ class Connection:
         """Pause and resume alternate, and so do hold and unhold."""
         tap = self.tap
         if event == "pause":
-            # After a reconnect a later ts_ms is a newer pause: the resume between them was lost.
-            # shortcut: with several pauses inside one outage only the latest window is judged.
             if tap.pause_ts is None or (repeated and ts_ms > tap.pause_ts):
                 tap.pause_ts = ts_ms
             elif not repeated:
@@ -414,13 +405,12 @@ class Connection:
             tap.owed = [resume for resume in tap.owed if resume > ts_ms]
         tap.last_seq, tap.last_ts = seq, ts_ms
 
-    # --- WAV and summary -------------------------------------------------------------------
 
     def open_wav(self, rate, channels):
         self.rate, self.channels = rate, channels
         if self.receiver.args.no_wav:
             return
-        # The name never contains anything the client sent.
+        # The file name never holds anything the client sent.
         self.wav_path = self.receiver.out / f"conn-{self.number:03d}.wav"
         self.wav = wave.open(str(self.wav_path), "wb")
         self.wav.setnchannels(channels)
@@ -535,7 +525,7 @@ class Receiver:
         due = [name for name, after in wanted
                if after is not None and connection.frames >= after and name not in connection.faults]
         connection.faults += due
-        for name in due:  # the harness waits for this line: websockets reads ahead of the application
+        for name in due:
             print(f"FAULT {name} connection {connection.number}", file=sys.stderr, flush=True)
         return due
 
@@ -602,7 +592,7 @@ class Receiver:
         rcvbuf = self.args.rcvbuf
         if rcvbuf is None and (self.args.slow or self.args.stall_after is not None):
             rcvbuf = SMALL_RCVBUF
-        if rcvbuf:  # must be set before listening to limit the TCP window
+        if rcvbuf:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
         sock.bind((self.args.host, self.args.port))
         return sock
@@ -646,7 +636,7 @@ def tls_context(args):
     if args.tls12_ciphers:  # TLS 1.2 only, with just these suites
         context.maximum_version = ssl.TLSVersion.TLSv1_2
         context.set_ciphers(args.tls12_ciphers)
-    if args.client_ca:  # mTLS
+    if args.client_ca:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_verify_locations(args.client_ca)
     return context
@@ -699,7 +689,7 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv)
-    logging.basicConfig(level=logging.WARNING)  # never DEBUG: that would log the Authorization header
+    logging.basicConfig(level=logging.WARNING)  # Never DEBUG, it logs the Authorization header.
     receiver = Receiver(args)
     asyncio.run(receiver.run())
     summary = receiver.summary()

@@ -1,7 +1,5 @@
 <?xml version="1.0"?>
-<!-- FreeSWITCH config for the integration test. Most calls are loopback pairs; the SIP tests load
-     mod_sofia themselves (sofia.conf.xml), on loopback. The event socket listens on loopback inside a
-     container with no network, with a password generated per run. -->
+<!-- Loopback only, in a container with no network; the event socket password is made per run. -->
 <document type="freeswitch/xml">
   <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /it/esl.pw"/>
   <!-- test_cred_from_environment: IT_CRED comes from the container environment (mk/module.mk) -->

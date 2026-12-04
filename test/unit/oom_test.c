@@ -1,23 +1,10 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * oom_test.c -- allocation failure tests
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* Fails each allocation in turn. Every call must either report failure or give the complete result,
- * and LeakSanitizer checks at exit that no error path leaked. */
+/* Fails each allocation in turn: a complete result or a clean failure, and no leak. */
 #include "tap_json.h"
 #include "tap_options.h"
 #include "tap_proto.h"
@@ -26,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The linker sends the module's own malloc and strdup here; cJSON is given the same through its hooks. */
 void *__real_malloc(size_t n);
 char *__real_strdup(const char *s);
 void *__wrap_malloc(size_t n);
@@ -136,14 +122,3 @@ int main(void)
 	puts("allocation failure tests passed");
 	return 0;
 }
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */

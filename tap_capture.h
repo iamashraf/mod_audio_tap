@@ -1,20 +1,8 @@
-/*
- * mod_audio_tap -- streams call audio from FreeSWITCH over WebSocket
+/* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026, mod_audio_tap contributors
- *
- * Version: MPL 2.0
- *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
- *
- * SPDX-License-Identifier: MPL-2.0
- *
- * Contributor(s):
- *
- * tap_capture.h -- 20 ms framing and the tap clock
- *
- */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Cuts captured PCM of any packet size into 20 ms wire frames and keeps the tap clock.
  *
@@ -56,18 +44,7 @@ uint32_t tap_capture_gen(const tap_capture_t *c);
 int tap_capture_feed_at(tap_capture_t *c, uint32_t gen, const int16_t *pcm, size_t n, tap_emit_fn emit, void *ctx);
 /* The clock, in ms since the tap started. */
 uint64_t tap_capture_ms(const tap_capture_t *c);
-/* Pause drops the frame being built: it would hold audio from both sides of the pause. */
+/* Pause drops the frame being built. */
 void tap_capture_pause(tap_capture_t *c);
 void tap_capture_resume(tap_capture_t *c);
 #endif
-
-/* For Emacs:
- * Local Variables:
- * mode:c
- * indent-tabs-mode:t
- * tab-width:4
- * c-basic-offset:4
- * End:
- * For VIM:
- * vim:set softtabstop=4 shiftwidth=4 tabstop=4 noet:
- */
