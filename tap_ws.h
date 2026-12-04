@@ -17,9 +17,10 @@
  *    the service thread. A tap waits for its lookup at most connect-timeout-ms. A hung lookup keeps its thread
  *    until the resolver gives up, so with every thread hung, other names wait (and time out) too. They never touch a
  * tap: only their request, under the dns mutex while it is listed, and lws_cancel_service with no lock held. Lock
- * order: reg mutex, then t->mutex, then conf_mutex. No lock is held across a call into lws or FreeSWITCH, logging or
- * event firing. The media thread only copies under t->mutex. Lifetime: tap_reg.h. The tap is heap memory: the session
- * pool would end with the session, while the service thread may still be closing the connection. */
+ * order: reg mutex, then t->mutex, then conf_mutex. No reg, tap or conf lock is held across a call into lws or
+ * FreeSWITCH, logging or event firing. The media thread only copies under t->mutex. Lifetime: tap_reg.h. The tap is
+ * heap memory: the session pool would end with the session, while the service thread may still be closing the
+ * connection. */
 #ifndef TAP_WS_H
 #define TAP_WS_H
 #include <switch.h>
@@ -34,7 +35,7 @@
 #include "tap_options.h"
 #include "tap_reg.h"
 
-#define TAP_EVENTS_MAX 64	/* client events waiting to be sent. Pause and resume are never evicted. */
+#define TAP_EVENTS_MAX 64	/* client events waiting to be sent. Pause and resume evict DTMF and hold first. */
 #define TAP_DRAIN_FRAMES 50 /* audio sent after stop: 1 s */
 #define TAP_DRAIN_MS 2000
 #define TAP_CLOSE_MS 2000
@@ -149,7 +150,7 @@ typedef struct {
 	switch_memory_pool_t *pool;
 	switch_loadable_module_interface_t *module;
 
-	/* Totals. Live taps add theirs to these when freed. */
+	/* Module totals, added to at the same time as each tap's own counter. */
 	atomic_uint_fast64_t started, refused, frames_sent, frames_dropped, bytes_sent, reconnects, connect_failures;
 	atomic_uint_fast64_t server_stops, server_messages, invalid_server_messages, binary_rejected, events_dropped;
 	atomic_uint_fast64_t server_events_dropped;

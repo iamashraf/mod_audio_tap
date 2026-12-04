@@ -232,9 +232,6 @@ static void want_write(tap_t *t)
 	}
 }
 
-/* One vhost per TLS configuration, destroyed only when unused. */
-
-/* The module builds the SSL_CTX; never lws's OpenSSL global init. */
 /* cppcheck-suppress constParameterCallback */
 static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
 
@@ -1235,7 +1232,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	}
 }
 
-/* One look at a tap: start it, time it out, ping it, stop it or free it. */
+/* One look at a tap: start it, time it out, ping it or stop it. */
 static void step(tap_t *t, uint64_t now)
 {
 	int stop = stop_requested(t), more;
@@ -1305,7 +1302,7 @@ static void step(tap_t *t, uint64_t now)
 		break;
 	}
 
-	/* Overruns are logged here, never on the media thread. */
+	/* Overruns are reported here, never on the media thread. */
 	if (t->state == TAP_ST_DONE) { return; }
 	dropped = frames_dropped(t);
 	if (dropped > t->overrun_reported && now - t->last_overrun_ms >= 1000) {
@@ -1453,7 +1450,6 @@ switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 static void teardown(void)
 {
 	if (ws.ctx) {
-		/* Its callbacks run here; conn_end marks those taps finished. */
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;
 	}
@@ -1542,6 +1538,7 @@ void tap_ws_stop(void)
 	/* Resolvers end before the context: they call lws_cancel_service. */
 	dns_join();
 	if (ws.ctx) {
+		/* Its callbacks run here; conn_end finishes the taps that still had a connection. */
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;
 	}

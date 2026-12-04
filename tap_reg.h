@@ -10,9 +10,9 @@
  *  - the media bug, from start until its CLOSE callback ends (TAP_HOLD_BUG);
  *  - the service thread's connection state, until the tap is finished (TAP_HOLD_CONN);
  *  - any number of API, dialplan or event threads that looked it up (api_refs).
- * Each holder gives up its hold as its very last access to the tap. Only the service thread frees,
- * and only a tap that tap_reg_unlink_if_done unlinked: both holds given up, no API reference, not
- * queued for a wake-up.
+ * Each holder gives up its hold as its very last access to the tap. Only the service thread frees a
+ * listed tap (the unload thread, once the service thread has ended), and only one that
+ * tap_reg_unlink_if_done unlinked: both holds given up, no API reference, not queued for a wake-up.
  *
  * Retired taps stay listed (and counted against the limit) while they drain, but lookups and the
  * one-name-per-call check no longer see them, so a new tap of the same name can start at once.
@@ -62,7 +62,7 @@ int tap_reg_add(tap_reg_t *r, tap_node_t *n, size_t max);
 tap_node_t *tap_reg_get(tap_reg_t *r, const char *uuid, const char *name);
 /* Up to max live taps of a call, each with an API reference. */
 size_t tap_reg_get_call(tap_reg_t *r, const char *uuid, tap_node_t **out, size_t max);
-/* Up to max listed taps, live or retired, each with an API reference. For shutdown and stats. */
+/* Up to max listed taps, live or retired, each with an API reference. For shutdown. */
 size_t tap_reg_get_all(tap_reg_t *r, tap_node_t **out, size_t max);
 /* Ends an API reference. The node may be freed as soon as this returns. */
 void tap_reg_put(tap_reg_t *r, tap_node_t *n);

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# The runtime image with valgrind, for `make valgrind`. Built from the image `make image` produced.
+# The runtime image with valgrind, for `make valgrind`. Built on the -g image that `make valgrind` builds first.
 ARG RUNTIME_IMAGE
 FROM ${RUNTIME_IMAGE}
 USER root

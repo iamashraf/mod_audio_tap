@@ -59,7 +59,7 @@ void tap_fire(const tap_t *t, const char *what, const char *json)
 	switch_event_fire(&event);
 }
 
-/* Caller holds t->mutex; pause and resume are never evicted. */
+/* Caller holds t->mutex. Pause and resume evict DTMF and hold first, each other only when none is left. */
 static void queue_event(tap_t *t, tap_ev_t ev)
 {
 	if (t->opt.subprotocol != TAP_SUB_V1) { return; }
@@ -197,7 +197,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	TAP_PROBE_T0(lock0);
 	pthread_mutex_lock(&t->mutex);
 	TAP_PROBE_ADD(&ctx->probe, lock, lock0);
-	/* Sample the pause generation before the unlocked read. */
+	/* Refuse audio read across a pause or resume: the generation changed since bug_read sampled it. */
 	ctx->stale = tap_capture_feed_at(&t->cap, ctx->gen, pcm, samples, push_frame, ctx) != 0;
 	pthread_mutex_unlock(&t->mutex);
 	return !ctx->stale;
@@ -222,7 +222,7 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.t = t;
-	/* finished: the receiver stopped the tap or it gave up. Returning false prunes the bug. */
+	/* finished: the receiver stopped the tap, or the service thread finished it. Returning false prunes the bug. */
 	if (atomic_load(&t->finished)) { return SWITCH_FALSE; }
 	TAP_PROBE_BEGIN(&ctx.probe);
 	TAP_PROBE_T0(lock0);
@@ -612,7 +612,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
 		goto refused;
 	}
-	/* The config bearer only goes to a wss:// default-url's origin. */
+	/* A bearer from the options or audio_tap_bearer is refused over ws://. */
 	if (!url.tls && opt.bearer[0]) {
 		(void)snprintf(err, errlen, "a bearer token is never sent over ws://: use wss://");
 		goto refused;

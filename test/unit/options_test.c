@@ -430,7 +430,7 @@ static void test_refused_text_wiped(void)
 {
 	const char *refused[] = {
 		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"}, broken",			 /* bad JSON after the token */
-		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"}} trailing",			 /* parsed, then refused */
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"}} trailing",			 /* trailing text after the object */
 		"[\"SECRETTOKEN\"]",										 /* valid JSON, not an object */
 		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"},\"x\":\"\\ud800\"}", /* lone surrogate: cJSON fails late */
 		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"},\"n\":1e}",			 /* bad number after the token */

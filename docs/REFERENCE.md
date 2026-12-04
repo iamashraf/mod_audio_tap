@@ -50,7 +50,7 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `default-url` | none | A `ws://` or `wss://` URL. |
 | `default-subprotocol` | `audio-tap.v1` | or `audio.drachtio.org` |
 | `allow-insecure` | `false` | Allows `ws://`. |
-| `tls-verify` | `true` | Only `true` is accepted. |
+| `tls-verify` | `true` | Must be true (`true`, `yes`, `on` or `1`). A false value fails. |
 | `ssl-cacert-file` | system store | When set, the only trust anchor. |
 | `ssl-cert-path` | none | mTLS. Set together with `ssl-key-path`. |
 | `ssl-key-path` | none | Unencrypted PEM. Must grant no permissions to other users. |

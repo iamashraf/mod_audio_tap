@@ -7,7 +7,8 @@
 /* Cuts captured PCM of any packet size into 20 ms wire frames and keeps the tap clock.
  *
  * The clock counts every sample captured since the tap started, paused audio included, so ts_ms never
- * restarts and advances by 20 per frame. Paused audio moves the clock and is otherwise thrown away.
+ * restarts and advances by at least 20 per frame (exactly 20 while not paused). Paused audio moves the
+ * clock and is otherwise thrown away.
  *
  * Threads: not thread safe. The module calls every function under the tap mutex: the media thread
  * feeds, API threads pause, resume and read the clock. Each call copies at most what it is given.

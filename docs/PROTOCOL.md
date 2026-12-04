@@ -9,7 +9,7 @@ All are JSON objects with `type`.
 
 ```json
 {"type":"start","version":1,"tap":"default","call_uuid":"6f1c...","sip_call_id":"a84b4c76e66710","caller":"1001","callee":"1000",
- "started_at":"2026-12-02T10:00:00Z","format":{"encoding":"L16","rate":16000,"channels":2,"layout":["caller","agent"],"frame_ms":20},
+ "started_at":"2026-12-02T10:00:00.000000Z","format":{"encoding":"L16","rate":16000,"channels":2,"layout":["caller","agent"],"frame_ms":20},
  "resumed":false,"last_seq":null,"metadata":{}}
 {"type":"event","event":"pause","ts_ms":5120}
 {"type":"event","event":"dtmf","ts_ms":7300,"digit":"5","duration_ms":160}

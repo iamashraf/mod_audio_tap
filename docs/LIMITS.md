@@ -53,7 +53,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
-| A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code. Tested while lookups ran on the service thread; nothing can hold that thread up for 5 s now. |
+| A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code. The test that forced it relied on lookups running on the service thread. They no longer do, so this path is not tested now. |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | `auth-bearer-file` and `cred-file` keep the secret out of the config and away from the event socket. Anyone who can act as the FreeSWITCH user can still read the file. Anyone who can edit the config and reload can point it at another file. | Protect the FreeSWITCH user and the config. | Code |

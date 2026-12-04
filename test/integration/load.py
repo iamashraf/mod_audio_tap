@@ -6,7 +6,7 @@ Runs like test_module.py, in a container sharing the FreeSWITCH container's netw
   release-N  untapped control, then N tapped calls (release build)
   probe-N    N tapped calls, then N calls with the do-nothing probe bug (TAP_PROBE build)
   storm-N    N tapped calls, then every receiver killed and restarted on the same ports
-Prints one JSON object on stdout; progress goes to stderr. Module defaults apart from the test CA.
+Prints one JSON object on stdout; progress goes to stderr. Module defaults apart from the test CA and max-taps.
 """
 import json
 import math
@@ -113,7 +113,7 @@ class Case:
         self.ports = []
 
     def find_service_thread(self):
-        """The module's one service thread: the thread that appears when the module loads."""
+        """The threads that appear when the module loads: the service thread and the 4 resolver threads."""
         assert self.fs.api("unload mod_audio_tap").startswith("+OK")
         before = tids()
         assert self.fs.api("load mod_audio_tap").startswith("+OK")

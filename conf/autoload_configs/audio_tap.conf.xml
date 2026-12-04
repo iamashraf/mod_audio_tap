@@ -11,7 +11,7 @@
 
     <!-- ws:// without TLS. Each such start logs a warning. -->
     <!-- <param name="allow-insecure" value="false"/> -->
-    <!-- Only true is accepted. Certificate and hostname checks cannot be turned off. -->
+    <!-- Must be true (true, yes, on or 1). Certificate and hostname checks cannot be turned off. -->
     <!-- <param name="tls-verify" value="true"/> -->
     <!-- CA bundle for the receiver's certificate. When set, it is the only trust anchor;
          otherwise the system store is used. -->

@@ -2,7 +2,7 @@ mod_audio_tap.c 59
 tap_buffer.c 6
 tap_buffer.h 15
 tap_capture.c 1
-tap_capture.h 22
+tap_capture.h 23
 tap_core.c 6
 tap_core.h 34
 tap_json.h 0
@@ -14,8 +14,8 @@ tap_proto.h 12
 tap_reg.c 2
 tap_reg.h 41
 tap_text.h 11
-tap_ws.c 84
-tap_ws.h 77
+tap_ws.c 82
+tap_ws.h 78
 test/fuzz/hdr_fuzz.c 2
 test/fuzz/options_fuzz.c 3
 test/fuzz/server_fuzz.c 2
