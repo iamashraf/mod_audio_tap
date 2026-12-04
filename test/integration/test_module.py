@@ -1341,6 +1341,32 @@ def test_bad_config_refused_on_reload(fs, ev):
     clean(rx.stop())
 
 
+def test_reload_tls_while_reconnecting(fs, ev):
+    """Eight taps whose receiver drops every connection after 1 s, while ten reloads swap ssl-cacert-file
+    between a wrong CA and the right one. Reconnects made under the wrong CA fail on the certificate. After
+    the last reload, every tap connects again, and nothing else breaks."""
+    rx = receiver("reload-churn", "--drop-after", "50", "--fault-connections", "0")
+    uuid = call(fs)
+    names = [f"r{i}" for i in range(8)]
+    for name in names:
+        assert start(fs, uuid, wss(rx.port), {"name": name}) == "+OK"
+    for name in names:
+        ev.wait("connect", uuid, tap=name)
+    for i in range(10):
+        assert configure(fs, ssl_cacert_file=PKI / ("ca.crt" if i % 2 else "wrong-ca.crt")) == "+OK"
+        time.sleep(0.7)
+    done = {name: len(ev.matching("reconnect", uuid, tap=name)) for name in names}
+    for name in names:
+        ev.wait("reconnect", uuid, tap=name, count=done[name] + 1)
+    reasons = [json.loads(e["_body"])["reason"] for e in ev.matching("connect_failed", uuid)]
+    assert any("cert" in r or "tls" in r for r in reasons), reasons
+    assert all(status(fs, uuid, name)["state"] in ("connected", "reconnecting") for name in names)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid, count=8)
+    no_taps(fs)
+    clean(rx.stop())
+
+
 @pytest.mark.parametrize("old", ["tls-ca-file", "tls-client-cert", "tls-client-key"])
 def test_old_tls_names_refused(fs, old):
     """The params renamed to ssl-* are unknown now: reload fails and names the old param."""
