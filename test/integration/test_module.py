@@ -967,6 +967,31 @@ def sip_call(fs, kind="sip", codec="PCMU"):
     return a, callee_leg(fs, dest)
 
 
+def test_sip_tone_call(sofia, ev):
+    """test_tone_call over a real SIP call: SIP signalling and RTP through mod_sofia, PCMU on the wire. Length
+    within 100 ms, nothing dropped, no hole, 440 Hz left and 1 kHz right, and the start carries the SIP
+    Call-ID and the caller's number."""
+    rx = receiver("sip-tone")
+    a, b = sip_call(sofia)
+    call_id = sofia.api(f"uuid_getvar {b} sip_call_id")
+    began = time.monotonic()
+    assert start(sofia, b, wss(rx.port)) == "+OK"
+    ev.wait("connect", b)
+    time.sleep(10)
+    st = status(sofia, b)
+    assert st["state"] == "connected" and st["frames_dropped"] == 0
+    hangup(sofia, a)
+    ended = time.monotonic()
+    assert json.loads(ev.wait("stopped", b)[0]["_body"])["reason"] == "hangup"
+    conn, = clean(rx.stop())
+    assert conn["start"]["sip_call_id"] == call_id and call_id and conn["start"]["caller"] == "1001"
+    assert conn["stop"]["frames_dropped"] == 0 and conn["holes"] == 0 and conn["close_code"] == 1000
+    received = conn["audio_bytes"] / (16000 * 2 * 2)
+    assert abs(received - (ended - began)) <= 0.1, (received, ended - began)
+    rate, (left, right) = channels(conn["wav"])
+    assert abs(peak(left, rate) - 440) <= 10 and abs(peak(right, rate) - 1000) <= 10
+
+
 def test_sip_hold_unhold(sofia, ev):
     """The caller puts a SIP call on hold and takes it off (re-INVITE sendonly, then sendrecv). The tapped
     callee leg sends hold, then unhold, once each, and audio flows after the unhold."""
