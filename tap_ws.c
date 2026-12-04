@@ -25,6 +25,7 @@
 #include <libwebsockets.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <sys/socket.h>
 
 #define TAP_PROTOCOL "audio-tap" /* our lws protocol entry; the offered subprotocol is set per connect */
@@ -567,6 +568,23 @@ static int filter(tap_t *t, struct lws *wsi)
 	return 0;
 }
 
+/* lws checks the certificate against the Host value cut at its first colon (lib/tls/openssl/openssl-client.c
+ * lws_ssl_client_bio_create): for "[::1]:8443" that is "[", which no certificate names, so wss:// to an IPv6
+ * address would always fail. Only for an IPv6 address in the URL, only for that name mismatch on the leaf,
+ * and only when the leaf names exactly that address, the mismatch is cleared. Chain, signature, time and
+ * every other check stay as OpenSSL decided. lws then accepts: lib/tls/openssl/openssl-client.c
+ * OpenSSL_client_verify_callback, which honours X509_V_OK set here. */
+static void ipv6_name_check(const tap_t *t, X509_STORE_CTX *x)
+{
+	int err = X509_STORE_CTX_get_error(x);
+
+	if (!strchr(t->url.host, ':') || X509_STORE_CTX_get_error_depth(x) != 0 ||
+		(err != X509_V_ERR_HOSTNAME_MISMATCH && err != X509_V_ERR_IP_ADDRESS_MISMATCH)) {
+		return;
+	}
+	if (X509_check_ip_asc(X509_STORE_CTX_get0_cert(x), t->url.host, 0) == 1) { X509_STORE_CTX_set_error(x, X509_V_OK); }
+}
+
 static int append_headers(tap_t *t, struct lws *wsi, unsigned char **p, size_t len)
 {
 	unsigned char *end = *p + len;
@@ -851,6 +869,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 		(void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
 		return 0;
 	}
+	case LWS_CALLBACK_OPENSSL_PERFORM_SERVER_CERT_VERIFICATION:
+		/* user is the X509_STORE_CTX; 0 keeps OpenSSL's verdict */
+		ipv6_name_check(t, user);
+		return 0;
 	case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER:
 		return append_headers(t, wsi, in, len);
 	case LWS_CALLBACK_CLIENT_FILTER_PRE_ESTABLISH:

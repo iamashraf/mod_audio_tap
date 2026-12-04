@@ -1349,8 +1349,7 @@ def test_insecure_allowed_when_configured(fs, ev):
     clean(rx.stop())
 
 
-@pytest.mark.parametrize("scheme", ["ws", pytest.param("wss", marks=pytest.mark.xfail(
-    strict=True, reason="libwebsockets cuts the host at its first colon before the certificate check"))])
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
 def test_ipv6_receiver(fs, ev, scheme):
     """A receiver on [::1], over ws:// and wss://. The server certificate names IP ::1."""
     if scheme == "ws":
@@ -1369,6 +1368,26 @@ def test_ipv6_receiver(fs, ev, scheme):
     ev.wait("stopped", uuid)
     conn, = clean(rx.stop())
     assert conn["start"]["call_uuid"] == uuid and conn["frames"] > 50
+
+
+@pytest.mark.parametrize("cert,ca,why", [
+    ("v4-only", "ca.crt", "tls=hostname"),      # signed by the trusted CA, names 127.0.0.1 but not ::1
+    ("wrong-host", "ca.crt", "tls=hostname"),   # signed by the trusted CA, names another host
+    ("server", "wrong-ca.crt", "cert"),         # names ::1, but the configured CA did not sign it
+])
+def test_ipv6_wss_refused(fs, ev, cert, ca, why):
+    """wss:// to [::1] still refuses a certificate that does not name ::1, or that no trusted CA signed."""
+    assert configure(fs, ssl_cacert_file=PKI / ca) == "+OK"
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--host", "::1", "--port", "0", "--out",
+               str(OUT / f"ipv6-bad-{cert}"), "--cert", str(PKI / f"{cert}.crt"), "--key", str(PKI / f"{cert}.key")])
+    uuid = call(fs)
+    assert start(fs, uuid, f"wss://[::1]:{rx.port}/tap") == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert why in reason, reason
+    time.sleep(1)
+    assert not ev.matching("connect", uuid)
+    hangup(fs, uuid)
+    assert all(c["start"] is None for c in rx.stop()["connections"])
 
 
 def test_bad_config_refused_on_reload(fs, ev):

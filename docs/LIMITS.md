@@ -23,7 +23,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | DNS lookups block the one service thread (async DNS is off). | A slow lookup delays every tap. Use IP addresses, `/etc/hosts` or a local resolver. | Code |
-| `wss://` to an IPv6 address never connects. libwebsockets cuts the host name at its first colon before the certificate check, so the check fails. `ws://[IPv6]` works. | Use a host name or an IPv4 address. | Code, Test |
+| For `wss://` to an IPv6 address, libwebsockets sends `[` as the TLS server name (SNI). It cuts the host at its first colon. The module still checks the certificate against the address. | A receiver that picks its certificate by SNI sees no usable name, as for any IP address. | Code, Test |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
 | Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
 

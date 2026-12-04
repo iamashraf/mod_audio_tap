@@ -23,4 +23,8 @@
 - Integration tests over SIP: mod_sofia with two profiles on loopback. A 10 s tone call checked as over loopback. A hold and unhold from the far end, a ptime, codec and rate change mid-call, a start before answer. A reload that swaps TLS files while taps reconnect. A receiver on IPv6 loopback.
 - `cred`, `auth-scheme` and the TLS file params `ssl-cacert-file`, `ssl-cert-path` and `ssl-key-path` take their names from FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr. The old `tls-*` names are unknown, so the module refuses to load with them.
 
+### Fixed
+
+- `wss://` to an IPv6 address now connects. libwebsockets cut the host at its first colon, so the certificate check always failed. The module now checks the address itself and still refuses a certificate that does not name it.
+
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).
