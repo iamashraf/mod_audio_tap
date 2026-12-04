@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MPL-2.0
+# One job, on code changes only. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
+name: checks
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", LICENSE]
+  pull_request:
+    paths-ignore: ["**.md", LICENSE]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build FreeSWITCH base image
+        run: make base
+      - name: Unit tests, lint, integration tests
+        run: make check
+      - name: Test receiver tests
+        run: make receiver-test
+      - name: FreeSWITCH log
+        if: failure()
+        run: tail -n 200 build/it/freeswitch.log || true
