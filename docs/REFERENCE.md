@@ -59,7 +59,7 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `auth-bearer-file` | none | A file holding the `auth-bearer` value. One trailing newline is dropped. Must grant no permissions to other users. Read again at reload. Not with `auth-bearer`. |
 | `cred-file` | none | A file holding the `cred` value, as `auth-bearer-file`. Not with `cred`. |
 | `auth-scheme` | `basic` | Only `basic` is accepted, in any case. |
-| `connect-timeout-ms` | 3000 | 100 to 60000. Covers the DNS lookup of a host name too. |
+| `connect-timeout-ms` | 3000 | 100 to 60000. Applies to the DNS lookup of a host name and then again to the connect, so an attempt can take about twice this. |
 | `ping-interval-s` | 15 | 1 to 3600 |
 | `ping-timeout-s` | 30 | 2 to 7200, above `ping-interval-s` |
 | `buffer-seconds` | 5 | 1 to 60 |

@@ -23,7 +23,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | Host names are looked up on 4 resolver threads. A hung lookup keeps its thread until the resolver gives up (`resolv.conf` timeout and attempts). While all 4 are hung, lookups of other names wait, time out and retry. IP addresses never wait. | Use a local resolver with short timeouts, or IP addresses. | Code, Test |
-| A lookup counts against `connect-timeout-ms`. A tap whose lookup takes longer fails with `dns timeout` and retries with backoff. | Raise `connect-timeout-ms` for slow resolvers. | Code, Test |
+| `connect-timeout-ms` applies to the DNS lookup, then again to the connect. An attempt to a host name can take about twice it. A tap whose lookup takes longer fails with `dns timeout` and retries with backoff. | Raise `connect-timeout-ms` for slow resolvers. Allow twice it when sizing waits. | Code, Test |
 | `unload` waits for a lookup that is in progress, because the lookup runs this module's code. | Up to the resolver's timeout. | Code, Test |
 | For `wss://` to an IPv6 address, libwebsockets sends `[` as the TLS server name (SNI). It cuts the host at its first colon. The module still checks the certificate against the address. | A receiver that picks its certificate by SNI sees no usable name, as for any IP address. | Code, Test |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
