@@ -1324,6 +1324,28 @@ def test_insecure_allowed_when_configured(fs, ev):
     clean(rx.stop())
 
 
+@pytest.mark.parametrize("scheme", ["ws", pytest.param("wss", marks=pytest.mark.xfail(
+    strict=True, reason="libwebsockets cuts the host at its first colon before the certificate check"))])
+def test_ipv6_receiver(fs, ev, scheme):
+    """A receiver on [::1], over ws:// and wss://. The server certificate names IP ::1."""
+    if scheme == "ws":
+        assert configure(fs, allow_insecure="true") == "+OK"
+        rx = Proc([sys.executable, "-B", str(RECEIVER), "--host", "::1", "--port", "0", "--out",
+                   str(OUT / "ipv6-ws"), "--insecure"])
+    else:
+        rx = receiver("ipv6-wss", "--host", "::1")
+    url = f"{scheme}://[::1]:{rx.port}/tap"
+    uuid = call(fs)
+    assert start(fs, uuid, url) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(2)
+    assert status(fs, uuid)["url"] == url
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert conn["start"]["call_uuid"] == uuid and conn["frames"] > 50
+
+
 def test_bad_config_refused_on_reload(fs, ev):
     """A bad config fails reload loudly and leaves the running one in place."""
     for bad in ({"tls_verify": "false"}, {"ping_timeout_s": "1"}, {"buffer_seconds": "x"},
