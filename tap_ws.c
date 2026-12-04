@@ -306,6 +306,8 @@ static FILE *open_pem(const char *path, int secret, const char **why)
 		close(fd);
 		*why = "cannot be read";
 	}
+	/* unbuffered: stdio would keep what it read, the key among it, in a buffer it frees without wiping */
+	if (f) { setvbuf(f, NULL, _IONBF, 0); }
 	return f;
 }
 
