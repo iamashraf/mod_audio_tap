@@ -97,7 +97,6 @@ static inline int tap_js_string(tap_jscan_t *s)
 	while (s->p < s->end) {
 		unsigned char c = (unsigned char)*s->p;
 		unsigned u, lo;
-		size_t n;
 
 		if (c == '"') {
 			s->p++;
@@ -105,7 +104,8 @@ static inline int tap_js_string(tap_jscan_t *s)
 		}
 		if (c < 0x20) { return 0; }
 		if (c != '\\') {
-			n = tap_utf8_len(s->p, (size_t)(s->end - s->p));
+			size_t n = tap_utf8_len(s->p, (size_t)(s->end - s->p));
+
 			if (!n) { return 0; }
 			s->p += n;
 			continue;
@@ -167,7 +167,7 @@ static inline int tap_js_word(tap_jscan_t *s, const char *w)
 {
 	size_t n = strlen(w);
 
-	if ((size_t)(s->end - s->p) < n || memcmp(s->p, w, n)) { return 0; }
+	if ((size_t)(s->end - s->p) < n || memcmp(s->p, w, n) != 0) { return 0; }
 	s->p += n;
 	return 1;
 }
