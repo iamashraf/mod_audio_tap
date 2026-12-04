@@ -39,7 +39,7 @@ jobs:
       - name: Test receiver tests
         run: make receiver-test
 
-  # Builds FreeSWITCH from source, so it is the slow job.
+  # The FreeSWITCH base image comes from the cache unless its build inputs changed.
   module:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -47,12 +47,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build FreeSWITCH base image
-        run: make base
+      - id: base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/cache/base.tar
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/container.mk') }}
+      - name: FreeSWITCH base image
+        run: make base-cached
+      # Saved here, not at job end, so a later test failure does not throw the build away.
+      - if: steps.base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/cache/base.tar
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/container.mk') }}
       - name: Lint
         run: make lint
       - name: Integration tests
-        run: make integration
+        run: make integration PREBUILT_BASE=1
       - name: FreeSWITCH log
         if: failure()
         run: tail -n 200 build/it/freeswitch.log || true

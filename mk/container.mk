@@ -7,6 +7,15 @@ IMAGE_ARGS := $(foreach v,FS_VERSION LWS_VERSION LWS_COMMIT SOFIA_COMMIT SPANDSP
 # This file is included before the Makefile's first rule: keep plain `make` building the module.
 .DEFAULT_GOAL := mod_audio_tap.so
 
+# PREBUILT_BASE=1 builds on the existing base image instead of the freeswitch stage (CI, with base-cached).
+IMAGE_ARGS += $(if $(PREBUILT_BASE),--build-arg FS_BASE=$(BASE_IMAGE))
+BASE_TAR ?= build/cache/base.tar
+
+# Load the base image from BASE_TAR if it is there, else build it and write BASE_TAR.
+base-cached:
+	@if [ -f $(BASE_TAR) ]; then $(PODMAN) load -q -i $(BASE_TAR); else \
+		$(MAKE) --no-print-directory base && mkdir -p $(dir $(BASE_TAR)) && $(PODMAN) save -q -o $(BASE_TAR) $(BASE_IMAGE); fi
+
 base:
 	$(PODMAN) build $(IMAGE_ARGS) --target freeswitch -t $(BASE_IMAGE) -f Containerfile .
 
@@ -24,4 +33,4 @@ receiver-test:
 		/tmp/venv/bin/pip install -q --disable-pip-version-check --no-cache-dir --require-hashes -r test/requirements.txt && \
 		/tmp/venv/bin/python -B -m pytest -p no:cacheprovider -q test/test_receiver.py $(PYTEST_ARGS)"
 
-.PHONY: base image receiver-test
+.PHONY: base base-cached image receiver-test
