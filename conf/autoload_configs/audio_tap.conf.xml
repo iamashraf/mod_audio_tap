@@ -32,7 +32,7 @@
          audio_tap_bearer replaces it. auth-scheme accepts only basic. -->
     <!-- <param name="cred" value="$${audio_tap_cred}"/> -->
     <!-- <param name="auth-scheme" value="basic"/> -->
-    <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
+    <!-- Prefer auth-bearer or cred to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
          every api command with its arguments in an API event to all event socket listeners, logs dialplan
          application arguments, and puts channel variables in channel events and CDRs. -->
 
