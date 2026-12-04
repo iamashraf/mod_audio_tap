@@ -1617,6 +1617,7 @@ class FakeDns:
     def __init__(self, names=(), delay=0):
         self.names = {n.lower() for n in names}
         self.delay = delay
+        self.answered = 0
         self.queries = []  # (name, type)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 53))
@@ -1651,6 +1652,7 @@ class FakeDns:
     def _send(self, reply, peer):
         try:
             self.sock.sendto(reply, peer)
+            self.answered += 1
         except OSError:
             pass
 
@@ -1722,6 +1724,32 @@ def test_dns_lookup_times_out(fs, ev):
         dns.close()
     no_taps(fs)
     clean(good.stop())
+    clean(rx.stop())
+
+
+def test_dns_answer_after_tap_freed(fs, ev):
+    """A tap stopped while its lookup runs is freed at once; the answer that comes later is dropped. Nothing
+    breaks, and the next tap works. (make valgrind runs the same path under memcheck: valgrind_run.py.)"""
+    rx = receiver("dns-late")
+    dns = FakeDns(["late.test"], delay=2)
+    try:
+        uuid = call(fs)
+        assert start(fs, uuid, "wss://late.test/tap") == "+OK"
+        wait_for(lambda: dns.lookups("late.test"), what="a DNS query")
+        assert status(fs, uuid)["state"] == "connecting"
+        assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+        ev.wait("stopped", uuid)
+        no_taps(fs, timeout=1.5)  # freed before the answer
+        assert not dns.answered
+        wait_for(lambda: dns.answered, what="the late answer")
+        time.sleep(0.5)
+        assert stats(fs)["active_taps"] == 0
+        assert start(fs, uuid, wss(rx.port), {"name": "after"}) == "+OK"
+        ev.wait("connect", uuid, tap="after")
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid, tap="after")
+    finally:
+        dns.close()
     clean(rx.stop())
 
 

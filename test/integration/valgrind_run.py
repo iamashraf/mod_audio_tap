@@ -40,6 +40,17 @@ def main():
     time.sleep(5)
     tm.hangup(fs, uuid)
     time.sleep(5)
+    # a tap stopped while its DNS lookup runs: the answer comes after the tap is freed
+    dns = tm.FakeDns(["late.test"], delay=5)
+    uuid = tm.call(fs)
+    steps.append(tm.start(fs, uuid, "wss://late.test/tap"))
+    tm.wait_for(lambda: dns.lookups("late.test"), 60, what="a DNS query")
+    steps.append(fs.api(f"audio_tap {uuid} stop"))
+    tm.wait_for(lambda: dns.answered, 60, what="the late answer")
+    time.sleep(3)
+    dns.close()
+    tm.hangup(fs, uuid)
+    time.sleep(3)
     print("steps:", steps)
     for r in (rx, stopper):
         print("receiver:", {k: v for k, v in r.stop().items() if k != "connections"})
