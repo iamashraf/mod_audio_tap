@@ -2,7 +2,7 @@
 
 [![checks](https://github.com/iamashraf/mod_audio_tap/actions/workflows/checks.yml/badge.svg)](https://github.com/iamashraf/mod_audio_tap/actions/workflows/checks.yml)
 
-> **Experimental, built as a learning project.** It has tests and security checks, but nobody has run it in production. Test it yourself before you rely on it, and expect breaking changes.
+> **Experimental.** I built this to learn, as part of a project where an AI agent analyses phone calls. It is tested and security-checked, but has no production use yet. Try it in your own setup before you depend on it. Things may change in breaking ways.
 
 mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a WebSocket receiver, such as a speech-to-text or call analytics service. It is listen-only: it never plays audio into the call. It adds TLS, reconnect with resume, pause for sensitive moments, and events you can monitor.
 
