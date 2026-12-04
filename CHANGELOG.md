@@ -8,7 +8,7 @@
 - The `audio-tap.v1` protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)), and an `audio.drachtio.org` mode for receivers written for mod_audio_fork.
 - Stereo, mono and mixed audio at 8, 16, 24 or 48 kHz.
 - TLS 1.2+, mTLS and bearer tokens. The config token goes only to `default-url`'s origin. A start that does not get it logs one warning, and only if the tap starts.
-- HTTP Basic from the config: `cred` and `auth-scheme`, named as in FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr. `cred` goes only to `default-url`'s origin and only over `wss://`. A per-start bearer replaces it.
+- HTTP Basic from the config: `cred` and `auth-scheme`. `cred` goes only to `default-url`'s origin and only over `wss://`. A per-start bearer replaces it.
 - A critical log line if the libwebsockets service loop fails and its thread ends.
 - Reconnect with backoff, and resume with `last_seq`.
 - Pause and resume, plus DTMF and hold events.
@@ -20,6 +20,6 @@
 - `make valgrind` and `make helgrind` fail on any report that involves the module and is not a known one. Each known report has a rule with its reason in `test/integration/vg_gate.py`.
 - An integration test of the system trust store: with no `ssl-cacert-file`, a receiver from a trusted CA connects and an untrusted one is refused.
 - A TLS setup section in the README.
-- The TLS file params use the FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr names: `ssl-cacert-file`, `ssl-cert-path` and `ssl-key-path`. The old `tls-*` names are unknown, so the module refuses to load with them.
+- `cred`, `auth-scheme` and the TLS file params `ssl-cacert-file`, `ssl-cert-path` and `ssl-key-path` take their names from FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr. The old `tls-*` names are unknown, so the module refuses to load with them.
 
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).

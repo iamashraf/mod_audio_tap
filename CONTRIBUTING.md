@@ -42,6 +42,7 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 | `make probe` | Where the media callback's time goes, in a test build. |
 | `make adns-check` | libwebsockets async DNS under memcheck. Kept to show why it stays off. |
 | `make trivy` | Fixable HIGH and CRITICAL vulnerabilities in the runtime image. |
+| `make load` | Steady tapped and untapped calls at the levels in `LOAD_CASES`, and a receiver restart. Results go to `build/load/`. |
 | `make integration IT_SOAK=<n>` | Adds a soak test of `n` start, stop and reconnect cycles. |
 
 ## Code rules
@@ -59,6 +60,6 @@ New message types and fields keep version 1, because receivers ignore what they 
 ## Submitting changes
 
 - One topic per pull request. Each commit message says what changed, why, and how you checked it.
-- CI runs only after a code change is merged to `main`. Run `make check` and `make receiver-test` first, and say in the pull request which checks you ran and their results.
+- CI does not run on pull requests. It runs on pushes to `main` that change code, tests, build files or config. Run `make check` and `make receiver-test` yourself, and say in the pull request which checks you ran and their results.
 
 Contributions are licensed under the [MPL-2.0](LICENSE), the license of this project.

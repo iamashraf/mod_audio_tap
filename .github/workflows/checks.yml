@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Runs only when code lands on main. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
+# Runs only on pushes to main that change a path below. Fuzzing, valgrind, helgrind, load and trivy run by hand (CONTRIBUTING.md).
 name: checks
 
 on:

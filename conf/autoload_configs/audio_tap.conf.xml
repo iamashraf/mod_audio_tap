@@ -1,5 +1,5 @@
 <configuration name="audio_tap.conf" description="Audio Tap">
-  <!-- Every parameter is optional; the values shown are the defaults. An unknown or repeated parameter,
+  <!-- Every parameter is optional. Numbers and switches show their defaults; URLs and paths are examples. An unknown or repeated parameter,
        or a value out of range, stops the module from loading. Changes apply with `reloadxml`, then `audio_tap reload`:
        new taps use the new values, and new connections the new TLS files. -->
   <settings>
@@ -16,7 +16,7 @@
     <!-- CA bundle for the receiver's certificate. When set, it is the only trust anchor;
          otherwise the system store is used. -->
     <!-- <param name="ssl-cacert-file" value="/etc/audio_tap/ca.crt"/> -->
-    <!-- Client certificate for mTLS. The key file must not be readable by other users. -->
+    <!-- Client certificate for mTLS. The key file must grant no permissions to other users. -->
     <!-- <param name="ssl-cert-path" value="/etc/audio_tap/client.crt"/> -->
     <!-- <param name="ssl-key-path" value="/etc/audio_tap/client.key"/> -->
 

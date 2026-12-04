@@ -6,13 +6,6 @@
 
 mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a WebSocket receiver, such as a speech-to-text or call analytics service. It is listen-only: it never plays audio into the call. It adds TLS, reconnect with resume, pause for sensitive moments, and events you can monitor.
 
-## Status
-
-- Version 0.1.0, not yet released. Built against FreeSWITCH 1.11.4 and libwebsockets 4.5.8 (`versions.env`).
-- Last recorded runs, on arm64: `make check` passed with 58 integration tests (soak and probe run separately). A 500-cycle soak passed. `make probe` passed and `make trivy` found nothing. `make valgrind` and `make helgrind` passed their gate: every report that involves the module matched a known rule, and none is a module bug. Fuzzing was not part of them.
-- Load: 200 concurrent taps ran in real time with no drops on arm64. See [Capacity](docs/LIMITS.md#capacity).
-- Not tested: amd64, real SIP calls (tests use loopback channels), codec or ptime changes mid-call, a live unhold, a wall clock step, IPv6 receivers, unanswered channels, a reload that changes TLS files during reconnects, and production mod_audio_fork receivers.
-
 ## Recording consent
 
 The module plays no tone and gives no notice. Telling callers and getting their consent is your job.
@@ -89,7 +82,7 @@ audio_tap <uuid> start wss://rx.example:9443/tap {"name":"stt","mix":"mono-calle
 - `wss://` uses TLS 1.2 or later and checks the certificate and host name. These checks cannot be turned off.
 - `ws://` is refused unless `allow-insecure` is on. Each such start logs a warning.
 - Use mTLS to authenticate FreeSWITCH to the receiver. [TLS setup](#tls-setup) shows the two settings.
-- A bearer token is optional, for receivers that cannot check client certificates. It goes out as `Authorization: Bearer <token>` in the handshake. Send it only over `wss://`.
+- A bearer token is optional, for receivers that cannot check client certificates. It goes out as `Authorization: Bearer <token>` in the handshake. The module also sends it over `ws://`, so use it only with `wss://`.
 - HTTP Basic is the other option. Set `cred` to `user:password` in the config. It goes out as `Authorization: Basic <base64>`, and only over `wss://`.
 
 The config `auth-bearer` and `cred` go only to a start URL with `default-url`'s scheme, host and port; the path and query may differ. Hosts compare as written, ignoring case, so `localhost` and `127.0.0.1` differ. Without `default-url` they are never sent. A start to another origin runs without them and logs a warning. So does a `ws://` start with `cred`.
