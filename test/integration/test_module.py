@@ -483,15 +483,20 @@ def test_global_bearer_ignored(fs, ev):
         uuid = call(fs)
         assert start(fs, uuid, wss(rx.port)) == "+OK"
         assert "unauthorized" in json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
-        wait_for(lambda: "audio_tap_bearer is not a channel variable" in ev.log_text()[before:], what="warning")
+        wait_for(lambda: "audio_tap_bearer is not a channel variable (a global or scope one): ignored"
+                 in ev.log_text()[before:], what="warning")
         hangup(fs, uuid)
         ev.wait("stopped", uuid)
-        uuid = call(fs)
-        assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer {TOKEN}").startswith("+OK")
-        assert start(fs, uuid, wss(rx.port)) == "+OK"
-        ev.wait("connect", uuid)
-        hangup(fs, uuid)
-        ev.wait("stopped", uuid)
+        # on the channel it is sent, in any letter case: FreeSWITCH variable names ignore case
+        for name in ("audio_tap_bearer", "AUDIO_TAP_BEARER"):
+            before = len(ev.log_text())
+            uuid = call(fs)
+            assert fs.api(f"uuid_setvar {uuid} {name} {TOKEN}").startswith("+OK")
+            assert start(fs, uuid, wss(rx.port)) == "+OK"
+            ev.wait("connect", uuid)
+            hangup(fs, uuid)
+            ev.wait("stopped", uuid)
+            assert "not a channel variable" not in ev.log_text()[before:]
     finally:
         fs.api("global_setvar audio_tap_bearer=")
     assert rx.stop()["rejected_401"] >= 1

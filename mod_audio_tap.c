@@ -541,7 +541,8 @@ static int token_ok(const char *s)
 
 /* audio_tap_bearer from the channel's own variables. switch_channel_get_variable falls back to a global
  * variable of that name (src/switch_channel.c switch_channel_get_variable_dup), which any event socket user can
- * read with global_getvar, so it is not used. Copies made here are wiped. 1: *out holds a channel value. */
+ * read with global_getvar, so it is not used. Names match in any letter case, as FreeSWITCH matches them
+ * (src/switch_event.c switch_event_get_header_ptr). Every copy made here is wiped. 1: *out holds a value. */
 static int channel_bearer(switch_channel_t *channel, char *out, size_t len)
 {
 	switch_event_t *vars = NULL;
@@ -549,11 +550,9 @@ static int channel_bearer(switch_channel_t *channel, char *out, size_t len)
 	int found = 0;
 
 	out[0] = '\0';
-	if (switch_channel_get_variables_prefix(channel, "audio_tap_bearer", &vars) != SWITCH_STATUS_SUCCESS || !vars) {
-		return 0;
-	}
+	if (switch_channel_get_variables(channel, &vars) != SWITCH_STATUS_SUCCESS || !vars) { return 0; }
 	for (h = vars->headers; h; h = h->next) {
-		if (!found && !strcmp(h->name, "audio_tap_bearer") && h->value) {
+		if (!found && !strcasecmp(h->name, "audio_tap_bearer") && h->value) {
 			(void)snprintf(out, len, "%s", h->value);
 			found = 1;
 		}
@@ -749,7 +748,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	atomic_fetch_add(&tap_globals.started, 1);
 	if (global_bearer) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-						  "audio_tap: audio_tap_bearer is not a channel variable (a global one?): ignored\n");
+						  "audio_tap: audio_tap_bearer is not a channel variable (a global or scope one): ignored\n");
 	}
 	if (withheld) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
