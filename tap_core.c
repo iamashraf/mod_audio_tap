@@ -124,7 +124,7 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 		return fail(err, errlen, "a tls file path is too long");
 	}
 	if (!out->tls_client_cert[0] != !out->tls_client_key[0]) {
-		return fail(err, errlen, "tls-client-cert and tls-client-key go together");
+		return fail(err, errlen, "ssl-cert-path and ssl-key-path go together");
 	}
 	if (text(raw->auth_bearer, sizeof(raw->auth_bearer), out->auth_bearer, sizeof(out->auth_bearer))) {
 		return fail(err, errlen, "auth-bearer is too long");

@@ -30,7 +30,7 @@ PKI = IT / "pki"
 CONF = IT / "conf" / "autoload_configs" / "audio_tap.conf.xml"
 OUT = IT / "out"
 CALL_SECONDS = float(os.environ.get("IT_CALL_SECONDS", "30"))
-BASE = {"tls-ca-file": str(PKI / "ca.crt"), "ping-interval-s": "1", "ping-timeout-s": "3",
+BASE = {"ssl-cacert-file": str(PKI / "ca.crt"), "ping-interval-s": "1", "ping-timeout-s": "3",
         "reconnect-min-ms": "100", "reconnect-max-ms": "1000"}
 TOKEN = "it-token-7f3a9c0e5b"
 
@@ -271,7 +271,7 @@ def test_tone_call(fs, ev):
 
 def test_wrong_ca(fs, ev):
     """A server certificate the configured CA did not sign: connect_failed with a TLS reason, slow retries."""
-    assert configure(fs, tls_ca_file=PKI / "wrong-ca.crt") == "+OK"
+    assert configure(fs, ssl_cacert_file=PKI / "wrong-ca.crt") == "+OK"
     rx = receiver("wrong-ca")
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
@@ -299,10 +299,10 @@ def test_wrong_host(fs, ev):
 
 
 def test_system_trust_store(fs, ev):
-    """No tls-ca-file: the system store decides. The FreeSWITCH container's SSL_CERT_FILE holds only sys-ca
+    """No ssl-cacert-file: the system store decides. The FreeSWITCH container's SSL_CERT_FILE holds only sys-ca
     (mk/module.mk). A receiver signed by sys-ca connects; one signed by the test CA, not in that store, is
     refused."""
-    assert configure(fs, tls_ca_file=None) == "+OK"
+    assert configure(fs, ssl_cacert_file=None) == "+OK"
     trusted = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "sys-trusted"),
                     "--cert", str(PKI / "sys-server.crt"), "--key", str(PKI / "sys-server.key")])
     untrusted = receiver("sys-untrusted")
@@ -326,7 +326,7 @@ def test_mtls(fs, ev):
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect_failed", uuid)
     hangup(fs, uuid)
-    assert configure(fs, tls_client_cert=PKI / "client.crt", tls_client_key=PKI / "client.key") == "+OK"
+    assert configure(fs, ssl_cert_path=PKI / "client.crt", ssl_key_path=PKI / "client.key") == "+OK"
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect", uuid)
@@ -342,8 +342,8 @@ def test_key_permissions(fs):
     loose = OUT / "loose.key"
     loose.write_bytes((PKI / "client.key").read_bytes())
     loose.chmod(0o644)
-    reply = configure(fs, tls_client_cert=PKI / "client.crt", tls_client_key=loose)
-    assert reply.startswith("-ERR") and "tls-client-key" in reply
+    reply = configure(fs, ssl_cert_path=PKI / "client.crt", ssl_key_path=loose)
+    assert reply.startswith("-ERR") and "ssl-key-path" in reply
 
 
 def test_bearer(fs, ev):
@@ -1064,7 +1064,7 @@ def test_insecure_allowed_when_configured(fs, ev):
 def test_bad_config_refused_on_reload(fs, ev):
     """A bad config fails reload loudly and leaves the running one in place."""
     for bad in ({"tls_verify": "false"}, {"ping_timeout_s": "1"}, {"buffer_seconds": "x"},
-                {"tls_ca_file": "/it/nonexistent.pem"}):
+                {"ssl_cacert_file": "/it/nonexistent.pem"}):
         assert configure(fs, **bad).startswith("-ERR"), bad
     CONF.write_text(CONF.read_text().replace("</settings>", '<param name="service-threads" value="2"/></settings>'))
     fs.api("reloadxml")
@@ -1076,6 +1076,13 @@ def test_bad_config_refused_on_reload(fs, ev):
     hangup(fs, uuid)
     ev.wait("stopped", uuid)
     clean(rx.stop())
+
+
+@pytest.mark.parametrize("old", ["tls-ca-file", "tls-client-cert", "tls-client-key"])
+def test_old_tls_names_refused(fs, old):
+    """The params renamed to ssl-* are unknown now: reload fails and names the old param."""
+    reply = configure(fs, **{old: PKI / "ca.crt"})
+    assert reply.startswith("-ERR") and f'unknown parameter "{old}"' in reply, reply
 
 
 def test_unload_with_active_taps(fs, ev):

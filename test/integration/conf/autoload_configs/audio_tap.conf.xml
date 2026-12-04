@@ -1,7 +1,7 @@
 <configuration name="audio_tap.conf" description="Audio Tap">
   <!-- Start state of the integration test. Tests rewrite this file and run `audio_tap reload`. -->
   <settings>
-    <param name="tls-ca-file" value="/it/pki/ca.crt"/>
+    <param name="ssl-cacert-file" value="/it/pki/ca.crt"/>
     <param name="ping-interval-s" value="1"/>
     <param name="ping-timeout-s" value="3"/>
     <param name="reconnect-min-ms" value="100"/>

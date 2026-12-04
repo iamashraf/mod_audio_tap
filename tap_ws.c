@@ -246,11 +246,11 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 	} else if (c->tls_ca_file[0] ? !SSL_CTX_load_verify_locations(ctx, c->tls_ca_file, NULL)
 								 : !SSL_CTX_set_default_verify_paths(ctx)) {
 		/* a configured CA is the only trust anchor; otherwise the system store */
-		why = "cannot load tls-ca-file";
+		why = "cannot load ssl-cacert-file";
 	} else if (c->tls_client_cert[0] && (SSL_CTX_use_certificate_chain_file(ctx, c->tls_client_cert) != 1 ||
 										 SSL_CTX_use_PrivateKey_file(ctx, c->tls_client_key, SSL_FILETYPE_PEM) != 1 ||
 										 SSL_CTX_check_private_key(ctx) != 1)) {
-		why = "cannot load tls-client-cert and tls-client-key, or they do not match";
+		why = "cannot load ssl-cert-path and ssl-key-path, or they do not match";
 	}
 	if (why) {
 		(void)snprintf(err, errlen, "%s", why);

@@ -868,9 +868,9 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 		MAP("default-subprotocol", default_subprotocol),
 		MAP("allow-insecure", allow_insecure),
 		MAP("tls-verify", tls_verify),
-		MAP("tls-ca-file", tls_ca_file),
-		MAP("tls-client-cert", tls_client_cert),
-		MAP("tls-client-key", tls_client_key),
+		MAP("ssl-cacert-file", tls_ca_file),
+		MAP("ssl-cert-path", tls_client_cert),
+		MAP("ssl-key-path", tls_client_key),
 		MAP("auth-bearer", auth_bearer),
 		MAP("connect-timeout-ms", connect_timeout_ms),
 		MAP("ping-interval-s", ping_interval_s),
@@ -935,9 +935,9 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 
 		if (tap_url_parse(out->default_url, &url, err, errlen)) { goto done; }
 	}
-	if (check_file(out->tls_ca_file, "tls-ca-file", 0, err, errlen) ||
-		check_file(out->tls_client_cert, "tls-client-cert", 0, err, errlen) ||
-		check_file(out->tls_client_key, "tls-client-key", 1, err, errlen)) {
+	if (check_file(out->tls_ca_file, "ssl-cacert-file", 0, err, errlen) ||
+		check_file(out->tls_client_cert, "ssl-cert-path", 0, err, errlen) ||
+		check_file(out->tls_client_key, "ssl-key-path", 1, err, errlen)) {
 		goto done;
 	}
 	status = SWITCH_STATUS_SUCCESS;

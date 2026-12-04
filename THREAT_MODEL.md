@@ -75,6 +75,6 @@ A starter cannot redirect the config `auth-bearer`. It goes only to `default-url
 
 - Keep key and CA files in a directory only the FreeSWITCH user can write.
 - Restrict event socket access. Anyone with it can start taps and read their arguments.
-- Set `tls-ca-file` to your own CA, so only your receivers are trusted.
+- Set `ssl-cacert-file` to your own CA, so only your receivers are trusted.
 - Leave `allow-insecure` off.
 - Put the token in `auth-bearer` with a `wss://` `default-url`, set from the environment.

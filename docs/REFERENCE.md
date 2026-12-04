@@ -51,9 +51,9 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `default-subprotocol` | `audio-tap.v1` | or `audio.drachtio.org` |
 | `allow-insecure` | `false` | Allows `ws://`. |
 | `tls-verify` | `true` | Only `true` is accepted. |
-| `tls-ca-file` | system store | When set, the only trust anchor. |
-| `tls-client-cert` | none | mTLS. Set together with `tls-client-key`. |
-| `tls-client-key` | none | Unencrypted PEM. Must grant no permissions to other users. |
+| `ssl-cacert-file` | system store | When set, the only trust anchor. |
+| `ssl-cert-path` | none | mTLS. Set together with `ssl-key-path`. |
+| `ssl-key-path` | none | Unencrypted PEM. Must grant no permissions to other users. |
 | `auth-bearer` | none | Printable ASCII, no spaces, up to 4096. |
 | `connect-timeout-ms` | 3000 | 100 to 60000 |
 | `ping-interval-s` | 15 | 1 to 3600 |

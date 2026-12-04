@@ -31,11 +31,11 @@ These steps were run once on Linux. FreeSWITCH ran in a container built from `ma
    .venv/bin/python test/receiver.py --cert pki/server.crt --key pki/server.key --port 9300
    ```
 
-3. Make the CA readable by the FreeSWITCH user, because `gen.sh` makes `pki/` private. Set `tls-ca-file` to that copy and reload. `audio_tap reload` alone reads the cached XML, so run `reloadxml` first.
+3. Make the CA readable by the FreeSWITCH user, because `gen.sh` makes `pki/` private. Set `ssl-cacert-file` to that copy and reload. `audio_tap reload` alone reads the cached XML, so run `reloadxml` first.
 
    ```sh
    sudo install -D -m 644 pki/ca.crt /etc/audio_tap/ca.crt
-   # in audio_tap.conf.xml: <param name="tls-ca-file" value="/etc/audio_tap/ca.crt"/>
+   # in audio_tap.conf.xml: <param name="ssl-cacert-file" value="/etc/audio_tap/ca.crt"/>
    fs_cli -x reloadxml
    fs_cli -x 'audio_tap reload'
    ```
@@ -100,10 +100,10 @@ A per-start bearer (`auth.bearer` or `audio_tap_bearer`) goes to any URL, and Fr
 | Receiver | Set in `audio_tap.conf.xml` |
 |---|---|
 | Certificate from a public CA | Nothing. The module trusts the system store. |
-| Certificate from your private CA | `tls-ca-file`: your CA in PEM. |
-| Requires a client certificate (mTLS) | `tls-client-cert` and `tls-client-key`, plus `tls-ca-file` for a private CA. |
+| Certificate from your private CA | `ssl-cacert-file`: your CA in PEM. |
+| Requires a client certificate (mTLS) | `ssl-cert-path` and `ssl-key-path`, plus `ssl-cacert-file` for a private CA. |
 
-- `tls-ca-file` replaces the system store. It does not add to it. To trust public receivers and your own, point it at one bundle with both. On Debian: `cat /etc/ssl/certs/ca-certificates.crt my-ca.crt > bundle.pem`.
+- `ssl-cacert-file` replaces the system store. It does not add to it. To trust public receivers and your own, point it at one bundle with both. On Debian: `cat /etc/ssl/certs/ca-certificates.crt my-ca.crt > bundle.pem`.
 - The client certificate is set only in the config. Every receiver gets the same one.
 - The client key must be unencrypted PEM. It must grant no permission to other users, so 0600 and 0640 work. Otherwise loading or `audio_tap reload` fails.
 - Secret mounts often default to modes that are refused: 0644 for Kubernetes secret volumes, 0444 for Podman secrets. Set the mode, for example `defaultMode: 0440` in Kubernetes or `--secret name,mode=0400,uid=10001` in Podman. FreeSWITCH's user must still be able to read the key.

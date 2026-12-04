@@ -15,10 +15,10 @@
     <!-- <param name="tls-verify" value="true"/> -->
     <!-- CA bundle for the receiver's certificate. When set, it is the only trust anchor;
          otherwise the system store is used. -->
-    <!-- <param name="tls-ca-file" value="/etc/audio_tap/ca.crt"/> -->
+    <!-- <param name="ssl-cacert-file" value="/etc/audio_tap/ca.crt"/> -->
     <!-- Client certificate for mTLS. The key file must not be readable by other users. -->
-    <!-- <param name="tls-client-cert" value="/etc/audio_tap/client.crt"/> -->
-    <!-- <param name="tls-client-key" value="/etc/audio_tap/client.key"/> -->
+    <!-- <param name="ssl-cert-path" value="/etc/audio_tap/client.crt"/> -->
+    <!-- <param name="ssl-key-path" value="/etc/audio_tap/client.key"/> -->
 
     <!-- Default bearer token. Keep it out of this file: set it from the environment with
          <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
