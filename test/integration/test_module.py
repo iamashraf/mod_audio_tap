@@ -1567,47 +1567,101 @@ def test_reload_tls_while_reconnecting(fs, ev):
     clean(rx.stop())
 
 
-class SwallowDns:
-    """Takes the FreeSWITCH container's DNS queries on 127.0.0.1:53 (mk/module.mk IT_RESOLV) and never answers,
-    so a lookup there hangs for the resolver's timeout: 3 s, two tries. Closed, queries fail at once."""
+class FakeDns:
+    """DNS on 127.0.0.1:53 for the FreeSWITCH container (mk/module.mk IT_RESOLV). An A query for one of `names`
+    gets 127.0.0.1, an AAAA query for one gets no record, and any other query is swallowed: that lookup hangs
+    for the resolver's timeout (3 s, two tries). Closed, queries fail at once."""
 
-    def __init__(self):
+    def __init__(self, names=()):
+        self.names = {n.lower() for n in names}
+        self.queries = []  # (name, type)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 53))
-        self.queries = 0
-        threading.Thread(target=self._run, daemon=True).start()
+        self.sock.settimeout(0.1)
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
 
     def _run(self):
-        try:
-            while True:
-                self.sock.recv(512)
-                self.queries += 1
-        except OSError:
-            pass
+        while self.running:
+            try:
+                data, peer = self.sock.recvfrom(512)
+            except TimeoutError:
+                continue
+            labels, i = [], 12
+            while data[i]:
+                labels.append(data[i + 1:i + 1 + data[i]].decode().lower())
+                i += 1 + data[i]
+            qtype, end = int.from_bytes(data[i + 1:i + 3], "big"), i + 5
+            name = ".".join(labels)
+            self.queries.append((name, qtype))
+            if name not in self.names:
+                continue
+            answer = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x00\x00\x04\x7f\x00\x00\x01" if qtype == 1 else b"")
+            head = data[:2] + b"\x81\x80\x00\x01" + (b"\x00\x01" if answer else b"\x00\x00") + b"\x00\x00\x00\x00"
+            self.sock.sendto(head + data[12:end] + answer, peer)
+
+    def lookups(self, name):
+        return sum(1 for n, t in self.queries if n == name and t == 1)
 
     def close(self):
+        self.running = False
+        self.thread.join()
         self.sock.close()
 
 
-def test_reload_timeout_never_applies(fs, ev):
-    """A reload the service thread cannot answer in time (it is stuck in a DNS lookup) answers -ERR, and its
-    TLS files are never used, not even once the thread is free again."""
-    rx = receiver("reload-timeout")
-    dns = SwallowDns()
-    stuck = call(fs)
-    assert start(fs, stuck, "wss://hang.test/tap") == "+OK"
-    wait_for(lambda: dns.queries, what="a DNS query")
-    reply = configure(fs, ssl_cacert_file=PKI / "wrong-ca.crt")
-    dns.close()
-    assert reply == "-ERR the service thread did not answer in time", reply
+def test_dns_hang_blocks_nothing(fs, ev):
+    """A tap whose host name never resolves holds up nothing else: a reload answers at once, and a new tap
+    connects at once. unload -f while that lookup hangs finishes, and the module loads again."""
+    rx = receiver("dns-hang")
+    dns = FakeDns()
+    try:
+        stuck = call(fs)
+        assert start(fs, stuck, "wss://hang.test/tap") == "+OK"
+        wait_for(lambda: dns.lookups("hang.test"), what="a DNS query")
+        began = time.monotonic()
+        assert configure(fs, ssl_cacert_file=PKI / "ca.crt") == "+OK"
+        uuid = call(fs)
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid)
+        assert time.monotonic() - began < 2, time.monotonic() - began
+        assert status(fs, stuck)["state"] in ("connecting", "reconnecting")
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid)
+        uuid = call(fs)
+        assert start(fs, uuid, "wss://hang.test/tap", {"name": "unload"}) == "+OK"
+        began = time.monotonic()
+        assert fs.api("unload -f mod_audio_tap").startswith("+OK")
+        print(f"unload took {time.monotonic() - began:.1f} s")
+        assert fs.api("load mod_audio_tap").startswith("+OK")
+    finally:
+        dns.close()
     hangup(fs, stuck)
-    ev.wait("stopped", stuck, timeout=30)
-    uuid = call(fs)
-    assert start(fs, uuid, wss(rx.port)) == "+OK"
-    ev.wait("connect", uuid)
-    hangup(fs, uuid)
-    ev.wait("stopped", uuid)
     clean(rx.stop())
+
+
+def test_dns_name_verified_and_resolved_again(fs, ev):
+    """A host name from DNS: the certificate is checked against the name, not the address it resolved to, and
+    every reconnect looks the name up again. A certificate for the address alone is refused."""
+    dns = FakeDns(["rx.test"])
+    good = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "dns-name"),
+                 "--cert", str(PKI / "rx-test.crt"), "--key", str(PKI / "rx-test.key"), "--drop-after", "50"])
+    bad = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "dns-ip-cert"),
+                "--cert", str(PKI / "v4-only.crt"), "--key", str(PKI / "v4-only.key")])
+    try:
+        uuid = call(fs)
+        assert start(fs, uuid, f"wss://rx.test:{good.port}/tap") == "+OK"
+        ev.wait("reconnect", uuid)
+        assert dns.lookups("rx.test") >= 2, dns.queries
+        assert start(fs, uuid, f"wss://rx.test:{bad.port}/tap", {"name": "ipcert"}) == "+OK"
+        reason = json.loads(ev.wait("connect_failed", uuid, tap="ipcert")[0]["_body"])["reason"]
+        assert "tls=hostname" in reason, reason
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid, count=2)
+    finally:
+        dns.close()
+    clean(good.stop())
+    assert all(c["start"] is None for c in bad.stop()["connections"])
 
 
 @pytest.mark.parametrize("old", ["tls-ca-file", "tls-client-cert", "tls-client-key"])

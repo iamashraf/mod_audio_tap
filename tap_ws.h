@@ -23,6 +23,9 @@
  *  - API, dialplan and event threads: start, stop, pause, resume, status, under t->mutex;
  *  - one lws service thread: every connection, write, timer and free. Only it calls lws, except
  *    lws_cancel_service, which any thread may call.
+ *  - TAP_RESOLVERS resolver threads (tap_ws.c): getaddrinfo for host names, so a slow lookup never holds up
+ *    the service thread. They never touch a tap: only their request, under the dns mutex while it is
+ *    listed, and lws_cancel_service with no lock held.
  * Lock order: reg mutex, then t->mutex, then conf_mutex. No lock is held across a call into lws or
  * FreeSWITCH, logging or event firing. The media thread only copies under t->mutex.
  * Lifetime: tap_reg.h. The tap is heap memory: the session pool would end with the session, while the
@@ -62,6 +65,7 @@ typedef struct {
 /* The service thread's view of a connection. */
 typedef enum {
 	TAP_ST_NEW,		   /* not connected yet */
+	TAP_ST_RESOLVING,  /* a resolver thread looks the host name up */
 	TAP_ST_CONNECTING, /* wsi exists, not established */
 	TAP_ST_OPEN,
 	TAP_ST_BACKOFF,	 /* waiting to connect again */
@@ -71,6 +75,8 @@ typedef enum {
 } tap_state_t;
 
 typedef struct tap_vhost tap_vhost_t;
+typedef struct tap_dns tap_dns_t;
+#define TAP_DNS_ADDRS 4 /* addresses kept from one lookup, tried in order */
 
 typedef struct tap_s {
 	tap_node_t node; /* first: a node is its tap */
@@ -125,7 +131,11 @@ typedef struct tap_s {
 	tap_state_t state;
 	struct lws *wsi;
 	tap_vhost_t *vh;
-	int conn_live; /* the current wsi has not reported its end yet */
+	tap_dns_t *dns;				   /* the lookup this tap waits for, or NULL */
+	char addrs[TAP_DNS_ADDRS][48]; /* from the last lookup: numeric, as lws takes them */
+	unsigned naddr, addr_next;	   /* addr_next: the one to try next; naddr 0: look up again */
+	int addr_retry;				   /* the next connect tries addr_next, as part of the same attempt */
+	int conn_live;				   /* the current wsi has not reported its end yet */
 	int established_once, start_written, need_start, need_announce, ping_due, stop_sent, close_due;
 	int server_stopped, conn_released, stopped_fired, refused_logged, network_logged, binary_logged;
 	unsigned failures;

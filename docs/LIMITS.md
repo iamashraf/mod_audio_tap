@@ -22,7 +22,9 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
-| DNS lookups block the one service thread (async DNS is off). | A slow lookup delays every tap. Use IP addresses, `/etc/hosts` or a local resolver. | Code |
+| Host names are looked up on 4 resolver threads. If all 4 wait on names whose DNS does not answer, other names wait too. IP addresses never wait. | Use a local resolver with short timeouts, or IP addresses. | Code, Test |
+| A tap waits for its lookup as long as the resolver takes (`resolv.conf` timeout and attempts). `connect-timeout-ms` starts after it. | Keep resolver timeouts short. | Code |
+| `unload` waits for a lookup that is in progress, because the lookup runs this module's code. | Up to the resolver's timeout. | Code, Test |
 | For `wss://` to an IPv6 address, libwebsockets sends `[` as the TLS server name (SNI). It cuts the host at its first colon. The module still checks the certificate against the address. | A receiver that picks its certificate by SNI sees no usable name, as for any IP address. | Code, Test |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
 | Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
@@ -51,7 +53,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
-| A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code, Test |
+| A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code. Tested while lookups ran on the service thread; nothing can hold that thread up for 5 s now. |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | `auth-bearer-file` and `cred-file` keep the secret out of the config and away from the event socket. Anyone who can act as the FreeSWITCH user can still read the file. Anyone who can edit the config and reload can point it at another file. | Protect the FreeSWITCH user and the config. | Code |

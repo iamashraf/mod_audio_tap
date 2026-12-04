@@ -4,7 +4,8 @@
 # ca, server, client: the good chain. wrong-ca, wrong-client: an unrelated CA and a client it signed.
 # wrong-host: signed by the good CA for another name. sys-ca, sys-server: a CA for the system store test
 # (SSL_CERT_FILE) and a server it signed. v4-only: signed by the good CA for 127.0.0.1 but not ::1.
-# rsa-server: the server names on an RSA key, for cipher suite tests. Never commit the output.
+# rsa-server: the server names on an RSA key, for cipher suite tests. rx-test: only DNS:rx.test, which the
+# DNS tests resolve to 127.0.0.1. Never commit the output.
 set -eu
 out=${1:?usage: gen.sh <outdir> [server-SANs]}
 san=${2:-DNS:localhost,IP:127.0.0.1,IP:::1}
@@ -39,6 +40,7 @@ leaf server ca serverAuth "$san"
 leaf wrong-host ca serverAuth DNS:wrong.invalid
 leaf v4-only ca serverAuth DNS:localhost,IP:127.0.0.1
 leaf rsa-server ca serverAuth "$san"
+leaf rx-test ca serverAuth DNS:rx.test
 leaf client ca clientAuth DNS:client
 leaf wrong-client wrong-ca clientAuth DNS:client
 leaf sys-server sys-ca serverAuth "$san"

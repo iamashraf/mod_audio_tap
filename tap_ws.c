@@ -22,8 +22,10 @@
 #include "tap_ws.h"
 #include "tap_proto.h"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <libwebsockets.h>
+#include <netdb.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
@@ -43,6 +45,8 @@
 #define SCRATCH (LWS_PRE + 32768)
 /* Socket send buffer: 0.4 s of 16 kHz stereo. The kernel doubles it for its own bookkeeping. */
 #define TAP_SNDBUF 32768
+/* Host name lookups run here, never on the service thread. Fixed, so a flood of starts cannot make more. */
+#define TAP_RESOLVERS 4
 /* TLS 1.2: forward secrecy (ECDHE) and an AEAD cipher only */
 #define TLS12_CIPHERS                                                                                                  \
 	"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"                         \
@@ -86,6 +90,27 @@ static struct {
 	char reload_err[128];
 } ws;
 
+/* A lookup. Listed in dns.queue (waiting) or dns.done (answered) under dns.mutex; while a resolver works on it,
+ * that resolver owns it. Only the service thread reads or writes t, and frees requests. */
+struct tap_dns {
+	tap_dns_t *next;
+	tap_t *t; /* NULL once its tap stopped waiting: the answer is dropped */
+	char host[256];
+	int rc; /* getaddrinfo's */
+	unsigned naddr;
+	char addrs[TAP_DNS_ADDRS][48];
+};
+
+static struct {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	tap_dns_t *queue, *done; /* guarded by mutex */
+	int stop;				 /* guarded by mutex */
+	pthread_t threads[TAP_RESOLVERS];
+	int started; /* threads to join; start and stop only */
+	int inited;	 /* mutex and cond exist */
+} dns;
+
 /* lws's own keepalive is off: the tap sends its own pings, to measure RTT and apply ping-timeout-s.
  * lib/core-net/wsi-timeout.c _lws_validity_confirmed_role: a zero hangup time disables it. The policy
  * is kept by pointer on every wsi, so it lives as long as the module. */
@@ -94,6 +119,7 @@ static const lws_retry_bo_t no_validity = {0};
 static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len);
 static void service_pass(void);
 static void conn_end(tap_t *t, struct lws *wsi, const char *why);
+static void dns_cancel(tap_t *t);
 
 static const struct lws_protocols protocols[] = {
 	{TAP_PROTOCOL, ws_callback, 0, 4096, 0, NULL, 0},
@@ -156,6 +182,7 @@ const char *tap_state_name(const tap_t *t)
 	switch (t->pub_state) {
 	case TAP_ST_NEW:
 		return "connecting";
+	case TAP_ST_RESOLVING:
 	case TAP_ST_CONNECTING:
 		return t->pub_connected_once ? "reconnecting" : "connecting";
 	case TAP_ST_OPEN:
@@ -427,6 +454,7 @@ static void finish(tap_t *t)
 	char reason[TAP_REASON_MAX];
 	size_t left;
 
+	dns_cancel(t);
 	set_state(t, TAP_ST_DONE);
 	/* the media callback prunes the bug at its next frame; a hangup has closed it already */
 	atomic_store(&t->finished, 1);
@@ -466,21 +494,213 @@ static int stop_requested(tap_t *t)
 	return stop || (atomic_load(&t->node.released) & TAP_HOLD_BUG);
 }
 
+/* ------------------------------------------------------------------------------------------------ */
+/* Host name lookups */
+
+static void *resolver_run(void *arg)
+{
+	pthread_mutex_lock(&dns.mutex);
+	for (;;) {
+		struct addrinfo hints, *res = NULL, *ai;
+		tap_dns_t *d;
+
+		while (!dns.stop && !dns.queue) { pthread_cond_wait(&dns.cond, &dns.mutex); }
+		if (dns.stop) { break; }
+		d = dns.queue;
+		dns.queue = d->next;
+		pthread_mutex_unlock(&dns.mutex);
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_family = AF_UNSPEC;
+		hints.ai_socktype = SOCK_STREAM;
+		d->rc = getaddrinfo(d->host, NULL, &hints, &res);
+		for (ai = d->rc ? NULL : res; ai && d->naddr < TAP_DNS_ADDRS; ai = ai->ai_next) {
+			const void *a =
+				ai->ai_family == AF_INET	? (const void *)&((struct sockaddr_in *)(void *)ai->ai_addr)->sin_addr
+				: ai->ai_family == AF_INET6 ? (const void *)&((struct sockaddr_in6 *)(void *)ai->ai_addr)->sin6_addr
+											: NULL;
+
+			if (a && inet_ntop(ai->ai_family, a, d->addrs[d->naddr], sizeof(d->addrs[0]))) { d->naddr++; }
+		}
+		if (res) { freeaddrinfo(res); }
+		pthread_mutex_lock(&dns.mutex);
+		d->next = dns.done;
+		dns.done = d;
+		pthread_mutex_unlock(&dns.mutex);
+		/* the context outlives this thread: tap_ws_stop joins it first */
+		lws_cancel_service(ws.ctx);
+		pthread_mutex_lock(&dns.mutex);
+	}
+	pthread_mutex_unlock(&dns.mutex);
+	return arg;
+}
+
+/* Service thread: t no longer waits for its lookup. A queued one goes; a running or answered one is dropped
+ * when it comes back. */
+static void dns_cancel(tap_t *t)
+{
+	tap_dns_t **pp, *d = t->dns;
+
+	if (!d) { return; }
+	t->dns = NULL;
+	d->t = NULL;
+	pthread_mutex_lock(&dns.mutex);
+	for (pp = &dns.queue; *pp && *pp != d; pp = &(*pp)->next) {}
+	if (*pp) {
+		*pp = d->next;
+	} else {
+		d = NULL;
+	}
+	pthread_mutex_unlock(&dns.mutex);
+	free(d);
+}
+
+static void open_conn(tap_t *t, uint64_t now, const char *address);
+static void conn_failed_now(tap_t *t, const char *why);
+
+/* Service thread: asks a resolver for t's host. Every new connection to a name looks it up again. */
+static void dns_submit(tap_t *t)
+{
+	tap_dns_t *d = calloc(1, sizeof(*d)), **pp;
+
+	t->naddr = t->addr_next = 0;
+	t->filter_error[0] = '\0';
+	t->filter_refused = 0;
+	if (!d) {
+		conn_failed_now(t, "dns: out of memory");
+		return;
+	}
+	(void)snprintf(d->host, sizeof(d->host), "%s", t->url.host);
+	d->t = t;
+	t->dns = d;
+	set_state(t, TAP_ST_RESOLVING);
+	pthread_mutex_lock(&dns.mutex);
+	for (pp = &dns.queue; *pp; pp = &(*pp)->next) {}
+	*pp = d;
+	pthread_cond_signal(&dns.cond);
+	pthread_mutex_unlock(&dns.mutex);
+}
+
+/* Service thread: hands answered lookups to their taps. */
+static void dns_answers(uint64_t now)
+{
+	tap_dns_t *d, *next;
+
+	pthread_mutex_lock(&dns.mutex);
+	d = dns.done;
+	dns.done = NULL;
+	pthread_mutex_unlock(&dns.mutex);
+	for (; d; d = next) {
+		tap_t *t = d->t;
+
+		next = d->next;
+		if (t) {
+			t->dns = NULL;
+			if (d->rc || !d->naddr) {
+				char why[TAP_ERROR_MAX];
+
+				(void)snprintf(why, sizeof(why), "dns: %s", d->rc ? gai_strerror(d->rc) : "no address");
+				conn_failed_now(t, why);
+			} else {
+				memcpy(t->addrs, d->addrs, sizeof(t->addrs));
+				t->naddr = d->naddr;
+				t->addr_next = 0;
+				open_conn(t, now, t->addrs[0]);
+			}
+		}
+		free(d);
+	}
+}
+
+/* Starts the resolvers. Load thread, before the service thread. */
+static int dns_start(void)
+{
+	if (pthread_mutex_init(&dns.mutex, NULL)) { return -1; }
+	if (pthread_cond_init(&dns.cond, NULL)) {
+		pthread_mutex_destroy(&dns.mutex);
+		return -1;
+	}
+	dns.inited = 1;
+	for (dns.started = 0; dns.started < TAP_RESOLVERS; dns.started++) {
+		if (pthread_create(&dns.threads[dns.started], NULL, resolver_run, NULL)) { return -1; }
+	}
+	return 0;
+}
+
+/* Ends the resolvers. A lookup in progress is waited for: getaddrinfo cannot be cut short, and its thread
+ * runs this module's code. Bounded by the resolver's own timeouts (resolv.conf). */
+static void dns_join(void)
+{
+	int i;
+
+	if (!dns.inited) { return; }
+	pthread_mutex_lock(&dns.mutex);
+	dns.stop = 1;
+	pthread_cond_broadcast(&dns.cond);
+	pthread_mutex_unlock(&dns.mutex);
+	for (i = 0; i < dns.started; i++) { pthread_join(dns.threads[i], NULL); }
+	dns.started = 0;
+}
+
+/* Frees what is left. Taps no longer point at any request (finish cancels). */
+static void dns_free(void)
+{
+	tap_dns_t *d;
+
+	if (!dns.inited) { return; }
+	dns_join();
+	while ((d = dns.queue)) {
+		dns.queue = d->next;
+		free(d);
+	}
+	while ((d = dns.done)) {
+		dns.done = d->next;
+		free(d);
+	}
+	pthread_cond_destroy(&dns.cond);
+	pthread_mutex_destroy(&dns.mutex);
+	memset(&dns, 0, sizeof(dns));
+}
+
+static int numeric_host(const char *h)
+{
+	unsigned char b[16];
+
+	return inet_pton(AF_INET, h, b) == 1 || inet_pton(AF_INET6, h, b) == 1;
+}
+
 static void connect_now(tap_t *t, uint64_t now)
 {
-	struct lws_client_connect_info i;
-	uint64_t at = tap_window_admit(&t->window, now, TAP_CONNECTS_PER_MIN);
-	struct lws *wsi;
+	/* the next address of one attempt is part of that attempt */
+	uint64_t at = t->addr_retry ? now : tap_window_admit(&t->window, now, TAP_CONNECTS_PER_MIN);
 
+	t->addr_retry = 0;
 	if (at > now) {
 		t->next_connect_ms = at;
 		set_state(t, TAP_ST_BACKOFF);
 		return;
 	}
+	if (numeric_host(t->url.host)) {
+		open_conn(t, now, t->url.host);
+	} else if (t->addr_next < t->naddr) {
+		/* the next address from the same lookup, after a failed one */
+		open_conn(t, now, t->addrs[t->addr_next]);
+	} else {
+		dns_submit(t);
+	}
+}
+
+/* Connects t to address, a numeric IPv4 or IPv6 address. The certificate check, SNI and Host header take
+ * i.host, the name from the URL (lib/tls/openssl/openssl-client.c lws_ssl_client_bio_create,
+ * lib/roles/http/client/client-http.c lws_generate_client_handshake), never the address. */
+static void open_conn(tap_t *t, uint64_t now, const char *address)
+{
+	struct lws_client_connect_info i;
+	struct lws *wsi;
+
 	memset(&i, 0, sizeof(i));
 	i.context = ws.ctx;
 	i.vhost = ws.vhosts->vh;
-	i.address = t->url.host;
+	i.address = address;
 	i.port = t->url.port;
 	i.path = t->url.path;
 	i.host = t->authority;
@@ -548,6 +768,15 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 		finish(t);
 		return;
 	}
+	if (!was_open && !t->filter_error[0] && cls == TAP_FAIL_NETWORK && t->addr_next + 1 < t->naddr) {
+		/* the next address of the same lookup, at once and unreported: lws does the same with a name it
+		 * looked up itself (lib/core-net/client/connect3.c, dns_sorted_list) */
+		t->addr_next++;
+		t->addr_retry = 1;
+		t->next_connect_ms = now_ms();
+		set_state(t, TAP_ST_BACKOFF);
+		return;
+	}
 	set_error(t, reason);
 	t->failures++;
 	if (was_open) {
@@ -569,6 +798,8 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 	}
 	delay = tap_backoff_ms(t->failures, cls, (uint32_t)t->reconnect_min_ms, (uint32_t)t->reconnect_max_ms,
 						   tap_rand(&t->rnd));
+	/* the next connection looks the name up again */
+	t->naddr = t->addr_next = 0;
 	if (!was_open) {
 		cJSON *o = obj_reason(reason);
 
@@ -577,6 +808,13 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 	}
 	t->next_connect_ms = now_ms() + delay;
 	set_state(t, TAP_ST_BACKOFF);
+}
+
+/* A connection attempt that failed before lws had a wsi for it: reported like any other. */
+static void conn_failed_now(tap_t *t, const char *why)
+{
+	t->conn_live = 1;
+	conn_end(t, NULL, why);
 }
 
 static void established(tap_t *t, struct lws *wsi)
@@ -588,6 +826,7 @@ static void established(tap_t *t, struct lws *wsi)
 
 	t->wsi = wsi;
 	t->established_once = 1;
+	t->naddr = t->addr_next = 0; /* a reconnect looks the name up again */
 	t->failures = 0;
 	t->network_logged = t->refused_logged = 0;
 	t->last_pong_ms = now;
@@ -1014,6 +1253,10 @@ static void step(tap_t *t, uint64_t now)
 			connect_now(t, now);
 		}
 		break;
+	case TAP_ST_RESOLVING:
+		/* the lookup is waited for: the resolver's own timeouts bound it */
+		if (stop) { finish(t); }
+		break;
 	case TAP_ST_CONNECTING:
 		if (stop) {
 			kill_conn(t);
@@ -1095,6 +1338,7 @@ static void wakes(uint64_t now)
 static void service_pass(void)
 {
 	reload_service();
+	dns_answers(now_ms());
 	wakes(now_ms());
 }
 
@@ -1227,6 +1471,7 @@ static void teardown(void)
 		SSL_CTX_free(v->tls);
 		free(v);
 	}
+	dns_free();
 	/* lws keeps the log function process wide: it must not point into unloaded code */
 	lws_set_log_level(LLL_ERR | LLL_WARN, lwsl_emit_stderr);
 	if (ws.inited) {
@@ -1271,6 +1516,8 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 		(void)snprintf(err, sizeof(err), "cannot create the lws context");
 	} else if (!(ws.vhosts = vhost_new(conf, err, sizeof(err)))) {
 		/* err is set */
+	} else if (dns_start()) {
+		(void)snprintf(err, sizeof(err), "cannot start the resolver threads");
 	} else {
 		atomic_store(&ws.running, 1);
 		switch_threadattr_create(&attr, tap_globals.pool);
@@ -1300,6 +1547,8 @@ void tap_ws_stop(void)
 		switch_thread_join(&st, ws.thread);
 		ws.thread = NULL;
 	}
+	/* resolvers call lws_cancel_service: they end before the context */
+	dns_join();
 	if (ws.ctx) {
 		lws_context_destroy(ws.ctx);
 		ws.ctx = NULL;

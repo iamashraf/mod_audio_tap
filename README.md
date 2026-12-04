@@ -134,7 +134,7 @@ stateDiagram-v2
 
 ## Limits
 
-Read [docs/LIMITS.md](docs/LIMITS.md) before production use. The most important ones: DNS lookups block every tap, audio in flight on a broken connection is lost, and FreeSWITCH exposes secrets passed in API arguments or channel variables.
+Read [docs/LIMITS.md](docs/LIMITS.md) before production use. The most important ones: audio in flight on a broken connection is lost, and FreeSWITCH exposes secrets passed in API arguments or channel variables.
 
 ## License
 

@@ -48,6 +48,7 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 - Each tap has a bounded buffer that drops the oldest audio first, and a ping timeout.
 - Stop has a 2 s drain deadline and a 2 s close deadline. Connection attempts are capped at 20 a minute per tap.
 - The media thread only copies audio; it never waits on the network.
+- Host name lookups run on 4 threads of their own, so a DNS server that does not answer delays only taps to such names.
 
 ### Secret exposure
 

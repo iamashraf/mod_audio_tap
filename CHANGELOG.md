@@ -30,6 +30,7 @@
 - Options text that failed to parse left copies of its token in freed memory. JSON is now checked strictly (RFC 8259) before cJSON sees it, so cJSON only parses text it accepts, and that tree is wiped. Control characters inside strings and lone surrogates are now refused.
 - A reload that timed out answered `-ERR` but could still apply its TLS files later, and its config stayed in memory. It now changes nothing, and its config is wiped and freed.
 - The client key is read from the file whose permissions were checked, not opened again by path.
+- A slow DNS lookup no longer stalls every tap. Host names are looked up on 4 threads of the module's own, and every new connection looks the name up again. The certificate check, SNI and Host header still use the name from the URL.
 
 ### Changed
 

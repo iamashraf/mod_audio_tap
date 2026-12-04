@@ -56,8 +56,8 @@ RUN --mount=type=tmpfs,target=/usr/src \
 # One service thread, so LWS_MAX_SMP stays at its default of 1. The module is only a client:
 # no server and no HTTP/2. No digest auth: it stalls on a 401 that names a scheme. No secure streams:
 # unused, and they add a default vhost. Async DNS stays off: in this release lws_create_context writes
-# through a freed wsi when it sets up the resolver (valgrind, lws_create_adopt_udp), so lookups block the
-# service thread. Same hardening as the module itself.
+# through a freed wsi when it sets up the resolver (valgrind, lws_create_adopt_udp). The module looks host
+# names up on its own threads instead (tap_ws.c). Same hardening as the module itself.
 # Extra lws cmake options, for experiments only (make adns-check); empty for every image that ships.
 ARG LWS_EXTRA_CMAKE=
 RUN --mount=type=tmpfs,target=/usr/src \
