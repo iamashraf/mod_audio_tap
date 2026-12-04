@@ -1,11 +1,23 @@
 # SPDX-License-Identifier: MPL-2.0
-# One job, only when code lands on main. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
+# Runs only when code lands on main. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
 name: checks
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", LICENSE]
+    # Only files that can change a check result. Add new build or test inputs here.
+    paths:
+      - "*.c"
+      - "*.h"
+      - Makefile
+      - "mk/**"
+      - "test/**"
+      - "conf/**"
+      - Containerfile
+      - .containerignore
+      - versions.env
+      - .clang-format
+      - .github/workflows/checks.yml
 
 permissions:
   contents: read
@@ -15,7 +27,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: make unit
+      - name: Test receiver tests
+        run: make receiver-test
+
+  # Builds FreeSWITCH from source, so it is the slow job.
+  module:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -24,10 +49,10 @@ jobs:
           persist-credentials: false
       - name: Build FreeSWITCH base image
         run: make base
-      - name: Unit tests, lint, integration tests
-        run: make check
-      - name: Test receiver tests
-        run: make receiver-test
+      - name: Lint
+        run: make lint
+      - name: Integration tests
+        run: make integration
       - name: FreeSWITCH log
         if: failure()
         run: tail -n 200 build/it/freeswitch.log || true
