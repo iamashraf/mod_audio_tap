@@ -1,46 +1,43 @@
 ---
 name: delete-comment
-description: Use when cleaning up code comments in mod_audio_tap, when `make lint` fails on the comment ratchet (mk/comments.txt), or when a change adds a comment that records a decision. Sorts each comment into a category, deletes it or moves the decision out of the repository, lowers the ratchet baseline and proves behaviour did not change.
+description: Use when a change in mod_audio_tap adds or touches code comments, when reviewing comments, or when a comment records a decision. Keeps only what the code cannot show, deletes restatement, history and excuses, fixes stale text, and proves behaviour did not change.
 ---
 
 # Delete comments
 
-A comment stays only if it states a contract the code cannot show. Decision records live outside the repository, never in it. `make lint` counts comment lines per C file against `mk/comments.txt` and fails on any change.
+Comment only what the code cannot show, such as a rule that must not be broken or a non-obvious reason. One line where possible. Do not restate the code or narrate history.
 
-## 1. Categorise
+## 1. Review
 
-List every comment in the files you touch, with its line. Give each one category:
+List every comment the change adds or touches, with its line. Check each against the code as it is now, not by its wording.
 
-| Code | Category | Action |
-|---|---|---|
-| T | Tautology: repeats the code, a section ruler, boilerplate, an editor modeline | Delete |
-| Tn | A better name, enum, test name or assert message could carry it | Leave it. Rename first, in its own change, then delete |
-| S | Stale or wrong about the code now | Fix it if it is a contract, else delete |
-| E | Excuse for a known weakness in our own code | Delete, and report the weakness so the owner can track it |
-| D | A non-obvious decision | Move it out of the repository (step 2) |
-| K | Header API contract: ownership, return values, preconditions, thread and lock rules | Keep |
-| X | Exempt: SPDX, licence notice, shebang, `cppcheck-suppress`, `static ok`, `wall clock ok`, `clang-format off/on`, `NOLINT`, commented examples in sample configs | Keep |
+| Comment | Action |
+|---|---|
+| Restates the code, a section ruler, boilerplate, an editor modeline | Delete |
+| History: what the code used to do, how it got here | Delete |
+| Excuse for a known weakness in our own code | Delete, and report the weakness so the owner can track it |
+| Stale or wrong about the code now | Fix it if it is a contract or rule, else delete |
+| A better name, enum, test name or assert message could carry it | Rename first, in its own change, then delete |
+| A non-obvious decision | Move it out of the repository (step 2) |
+| Header contract: ownership, return values, preconditions, thread and lock rules | Keep |
+| A rule that guards concurrency, memory safety or security | Keep, as one line |
+| SPDX and licence notice, shebang, tool directives (`cppcheck-suppress`, `static ok`, `wall clock ok`, `clang-format off/on`, `NOLINT`), commented examples in sample configs | Keep |
 
-Check S and E against the code as it is now. A workaround for a FreeSWITCH or libwebsockets defect is D, not E.
+A workaround for a FreeSWITCH or libwebsockets defect is a decision, not an excuse.
 
 ## 2. Move decisions out
 
-- Write the decision into the owner's decision records, which are kept outside the repository. Ask the owner where they are; never add them to the repository. Plain words, no em dashes. Keep the upstream file and function it relies on.
-- If the comment guards a concurrency, memory-safety or security rule, keep one line that states the rule, with no record number: `/* Never attach once an unload has begun. */`. Otherwise delete it.
+- Write the decision into the owner's decision records, which are kept outside the repository. Ask the owner where they are; never add them to the repository. Keep the upstream file and function it relies on.
+- If the comment guards a concurrency, memory-safety or security rule, keep one line that states the rule: `/* Never attach once an unload has begun. */`. Otherwise delete it.
 
-## 3. Lower the baseline
-
-1. Run `make format`: deleting a trailing comment changes alignment.
-2. Run `make comments-baseline` on the host. It rewrites `mk/comments.txt`.
-3. Check that `git diff mk/comments.txt` only lowers numbers. A rise needs a reason in review.
-
-## 4. Verify
+## 3. Verify
 
 Comment changes must not change behaviour.
 
-- C: strip comments from the old (`git show <base>:<file>`) and new file, collapse whitespace, and compare. String literals must match exactly. Objects of the pure files (`gcc -O2 -g0 -DNDEBUG -DTAP_STANDALONE -c`) must be byte-identical; files that use `__LINE__` (asserts, FreeSWITCH log macros) differ by line only.
-- Python: `ast.dump(ast.parse(old)) == ast.dump(ast.parse(new))`.
+- Run `make format` if a trailing comment changed length: alignment may move.
+- C: strip comments from the old (`git show <base>:<file>`) and new file, collapse whitespace, and compare. String literals must match exactly.
+- Python: `ast.dump(ast.parse(old)) == ast.dump(ast.parse(new))`. Docstrings are in the AST, so a changed docstring shows here; check that nothing else differs.
 - Make, Containerfile, shell, YAML, XML: compare with comment lines removed. A `#` inside a heredoc or a generated script is content.
-- Run `make lint`, `make check`, `make receiver-test`, `make valgrind` and `make helgrind`. Do not edit the tree while valgrind runs: `test/integration/vg_gate.py` reads source lines by number.
+- Run `make lint`, `make check` and `make receiver-test`. Do not edit the tree while `make valgrind` runs: `test/integration/vg_gate.py` reads source lines by number.
 
-Report the lines removed per area, the decisions moved, and every weakness an E comment named.
+Report the comments removed or fixed, the decisions moved, and every weakness an excuse named.

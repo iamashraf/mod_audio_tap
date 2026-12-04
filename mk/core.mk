@@ -113,13 +113,8 @@ lint-in:
 	cppcheck --quiet --error-exitcode=1 --enable=warning,style,performance,portability --inline-suppr \
 		--check-level=exhaustive --suppress=missingIncludeSystem -DTAP_STANDALONE -I. $(CORE_SRC)
 	shellcheck $(wildcard test/*/*.sh)
-	awk -v base=mk/comments.txt -f mk/comments.awk $(sort $(LINT_FILES))
 
-# The comment ratchet's baseline. Runs on the host: it writes to the source tree.
-comments-baseline:
-	awk -f mk/comments.awk $(sort $(LINT_FILES)) > mk/comments.txt
-
-.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format comments-baseline
+.PHONY: fuzz fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS) fscjson unit-fs lint lint-in format
 
 # The private header is not in the root Makefile's HDR list.
 mod_audio_tap.so: tap_text.h

@@ -55,12 +55,11 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 
 ## Comments and decisions
 
-A comment states a contract the code cannot show: ownership, return values, preconditions, thread and lock rules. Everything else goes:
+Comment only what the code cannot show, such as a rule that must not be broken or a non-obvious reason. One line where possible. Do not restate the code or narrate history.
 
 - Record a design decision outside the code, in the pull request or your own notes, not in a comment.
 - A line that guards a concurrency, memory-safety or security rule keeps one line stating the rule, such as `/* Never attach once an unload has begun. */`. Do not break such a rule without saying so in the pull request.
-- `make lint` counts comment lines in each C file against `mk/comments.txt` and fails on any change. After deleting comments, run `make comments-baseline` and commit the lower numbers. Shell, Python, Makefiles, Containerfiles and config are not counted.
-- `.claude/skills/delete-comment/SKILL.md` describes the full cleanup and how to prove behaviour did not change.
+- `.claude/skills/delete-comment/SKILL.md` describes how to review comments and prove behaviour did not change.
 
 ## Protocol changes
 
