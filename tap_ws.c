@@ -312,7 +312,7 @@ static FILE *open_pem(const char *path, int secret, const char **why)
 }
 
 /* ssl-cacert-file: every certificate in it becomes a trust anchor, as SSL_CTX_load_verify_locations does. */
-static int use_ca(SSL_CTX *ctx, const char *path, const char **why)
+static int use_ca(const SSL_CTX *ctx, const char *path, const char **why)
 {
 	X509_STORE *store = SSL_CTX_get_cert_store(ctx);
 	FILE *f = open_pem(path, 0, why);
