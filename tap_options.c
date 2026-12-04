@@ -60,10 +60,9 @@ static int made_of(const char *s, size_t max, const char *chars)
 	return len >= 1 && len <= max && strspn(s, chars) == len;
 }
 
-/* cJSON holds its own copies of tokens and header values, and frees them without wiping.
- * shortcut: only a tree that parsed can be wiped. When the text is refused (bad JSON, not an object),
- * cJSON has already freed what it built, token included. Wiping that needs wiping allocator hooks,
- * which are process wide and belong to FreeSWITCH. The caller's input is not wiped either. */
+/* cJSON holds its own copies of tokens and header values, and frees them without wiping. Text it would
+ * refuse never reaches it (tap_json_object), so every tree it builds is wiped here before it is freed.
+ * Left: cJSON running out of memory halfway, and the caller's own copy of the input. */
 static void wipe_tree(cJSON *item)
 {
 	for (; item; item = item->next) {

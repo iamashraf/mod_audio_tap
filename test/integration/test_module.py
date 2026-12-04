@@ -11,6 +11,7 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -1430,6 +1431,49 @@ def test_reload_tls_while_reconnecting(fs, ev):
     hangup(fs, uuid)
     ev.wait("stopped", uuid, count=8)
     no_taps(fs)
+    clean(rx.stop())
+
+
+class SwallowDns:
+    """Takes the FreeSWITCH container's DNS queries on 127.0.0.1:53 (mk/module.mk IT_RESOLV) and never answers,
+    so a lookup there hangs for the resolver's timeout: 3 s, two tries. Closed, queries fail at once."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 53))
+        self.queries = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            while True:
+                self.sock.recv(512)
+                self.queries += 1
+        except OSError:
+            pass
+
+    def close(self):
+        self.sock.close()
+
+
+def test_reload_timeout_never_applies(fs, ev):
+    """A reload the service thread cannot answer in time (it is stuck in a DNS lookup) answers -ERR, and its
+    TLS files are never used, not even once the thread is free again."""
+    rx = receiver("reload-timeout")
+    dns = SwallowDns()
+    stuck = call(fs)
+    assert start(fs, stuck, "wss://hang.test/tap") == "+OK"
+    wait_for(lambda: dns.queries, what="a DNS query")
+    reply = configure(fs, ssl_cacert_file=PKI / "wrong-ca.crt")
+    dns.close()
+    assert reply == "-ERR the service thread did not answer in time", reply
+    hangup(fs, stuck)
+    ev.wait("stopped", stuck, timeout=30)
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
     clean(rx.stop())
 
 

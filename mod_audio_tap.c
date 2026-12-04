@@ -841,22 +841,13 @@ static char *stats_json(void)
 
 static switch_status_t check_file(const char *path, const char *param, int secret, char *err, size_t errlen)
 {
-	struct stat st;
 	const char *why = NULL;
 	int fd;
 
 	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
-	/* Type and mode are read from the opened file, not from a second lookup of the path. OpenSSL opens
-	 * the path again when the TLS context is built (tap_ws.c tls_new), so a file swapped in between is
-	 * not covered: the directory holding the key must not be writable by others. */
-	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
-	if (fd < 0) {
-		why = "cannot be read";
-	} else if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
-		why = "is not a file";
-	} else if (secret && (st.st_mode & S_IRWXO)) {
-		why = "must not be accessible to other users";
-	}
+	/* An early answer at load and reload. The key is checked again on the descriptor it is read from
+	 * (tap_ws.c tls_new), so a file swapped in between is refused or not used. */
+	fd = tap_open_checked(path, secret, &why);
 	if (fd >= 0) { close(fd); }
 	if (why) {
 		(void)snprintf(err, errlen, "%s %s", param, why);
@@ -983,8 +974,7 @@ static switch_status_t reload(char *err, size_t errlen)
 	}
 	switch_mutex_unlock(reload_mutex);
 	if (status == SWITCH_STATUS_TIMEOUT) {
-		/* shortcut: the service thread may still read conf, so it is left allocated. Only happens when
-		 * that thread is stuck for seconds; a restart is the fix then. */
+		/* the service thread owns conf now, and wipes and frees it (tap_ws_reload) */
 		return SWITCH_STATUS_FALSE;
 	}
 	explicit_bzero(conf, sizeof(*conf));

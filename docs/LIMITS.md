@@ -51,7 +51,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
-| A reload that times out (5 s) answers `-ERR`, but the service thread may still apply its TLS files later. | Restart FreeSWITCH. | Code |
+| A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code, Test |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
@@ -65,6 +65,5 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | `audio_tap_bearer` falls back to a FreeSWITCH global variable of that name. Any event socket user (`global_getvar`) or dialplan (`$${...}`) can read a global variable. | Set the token per channel or in the config `auth-bearer`. | Code |
 | A running tap keeps the token or `cred` it started with. A reload that changes or removes them does not reach it. | Stop and start the tap to drop an old secret. | Code |
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
-| The key file is opened again after its permission check. | Keep it in a directory other users cannot write. | Code |
-| Options text that fails to parse is not wiped from memory. A timed-out reload leaves its config in memory. | A memory dump may hold them. | Code |
+| Options text is wiped, refused or not, except when cJSON runs out of memory halfway through a parse, and except the caller's own copy (API argument, channel variable). | A memory dump may hold them. | Code, Test |
 | The libwebsockets log level and log function are process wide. | Another module using libwebsockets shares them. | Code |

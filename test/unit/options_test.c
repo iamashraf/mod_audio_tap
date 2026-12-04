@@ -16,8 +16,11 @@
  *
  */
 
+#define _GNU_SOURCE /* memmem */
+#include "tap_json.h"
 #include "tap_options.h"
 #include <assert.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -423,6 +426,47 @@ static void test_redact(void)
 	assert(out[0] == 'z');
 }
 
+/* cJSON's own allocations, watched through its hooks (process wide, but this is a test process): a block
+ * freed while it still holds the secret is a copy of the token left in freed memory. */
+static int leaked;
+
+static void *watch_malloc(size_t n) { return malloc(n); }
+
+static void watch_free(void *p)
+{
+	if (p && memmem(p, malloc_usable_size(p), "SECRETTOKEN", 11)) { leaked++; }
+	free(p);
+}
+
+static void test_refused_text_wiped(void)
+{
+	const char *refused[] = {
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"}, broken",			 /* bad JSON after the token */
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"}} trailing",			 /* parsed, then refused */
+		"[\"SECRETTOKEN\"]",										 /* valid JSON, not an object */
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"},\"x\":\"\\ud800\"}", /* lone surrogate: cJSON fails late */
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"},\"n\":1e}",			 /* bad number after the token */
+		"{\"auth\":{\"bearer\":\"SECRETTOKEN\"},\"bogus\":1}",		 /* valid object, unknown field */
+	};
+	cJSON_Hooks hooks = {watch_malloc, watch_free};
+	size_t i;
+
+	cJSON_InitHooks(&hooks);
+	for (i = 0; i < sizeof(refused) / sizeof(*refused); i++) {
+		leaked = 0;
+		bad(refused[i]);
+		if (leaked) {
+			fprintf(stderr, "token left in freed memory: %s\n", refused[i]);
+			assert(0);
+		}
+	}
+	leaked = 0;
+	assert(parse("{\"auth\":{\"bearer\":\"SECRETTOKEN\"}}") == 0);
+	tap_options_free(&o);
+	assert(!leaked);
+	cJSON_InitHooks(NULL);
+}
+
 int main(void)
 {
 	test_defaults();
@@ -433,6 +477,7 @@ int main(void)
 	test_url();
 	test_same_origin();
 	test_redact();
+	test_refused_text_wiped();
 	tap_options_free(&o);
 	puts("options tests passed");
 	return 0;

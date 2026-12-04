@@ -22,11 +22,16 @@
 #include "tap_ws.h"
 #include "tap_proto.h"
 
+#include <fcntl.h>
 #include <libwebsockets.h>
 #include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
+#include <stdio.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define TAP_PROTOCOL "audio-tap" /* our lws protocol entry; the offered subprotocol is set per connect */
 #define TICK_US (20 * LWS_US_PER_MS)
@@ -53,7 +58,9 @@ struct tap_vhost {
 	tap_vhost_t *next;
 };
 
-typedef enum { RELOAD_IDLE, RELOAD_ASKED, RELOAD_OK, RELOAD_FAILED } reload_t;
+/* ASKED: waiting for the service thread. BUSY: it is building the vhost. ABANDONED: the asker gave up while it
+ * was BUSY; the service thread then drops the vhost and wipes and frees the config. */
+typedef enum { RELOAD_IDLE, RELOAD_ASKED, RELOAD_BUSY, RELOAD_ABANDONED, RELOAD_OK, RELOAD_FAILED } reload_t;
 
 static struct {
 	struct lws_context *ctx;
@@ -70,7 +77,7 @@ static struct {
 	/* Reload hand-off, guarded by reload_mutex. */
 	pthread_mutex_t reload_mutex;
 	pthread_cond_t reload_cond;
-	const tap_conf_t *reload_conf;
+	tap_conf_t *reload_conf;
 	reload_t reload;
 	char reload_err[128];
 } ws;
@@ -236,10 +243,51 @@ static void want_write(tap_t *t)
 /* cppcheck-suppress constParameterCallback */
 static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
 
+int tap_open_checked(const char *path, int secret, const char **why)
+{
+	struct stat st;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+
+	*why = NULL;
+	if (fd < 0) {
+		*why = "cannot be read";
+	} else if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+		*why = "is not a file";
+	} else if (secret && (st.st_mode & S_IRWXO)) {
+		*why = "must not be accessible to other users";
+	}
+	if (*why && fd >= 0) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+/* The client key, read from the descriptor whose type and mode were checked: never a second open. */
+static int use_key(SSL_CTX *ctx, const char *path, const char **why)
+{
+	int fd = tap_open_checked(path, 1, why);
+	FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+	EVP_PKEY *key;
+	int ok;
+
+	if (!f) {
+		if (fd >= 0) { close(fd); }
+		if (!*why) { *why = "cannot be read"; }
+		return 0;
+	}
+	key = PEM_read_PrivateKey(f, NULL, no_passphrase, NULL);
+	fclose(f);
+	ok = key && SSL_CTX_use_PrivateKey(ctx, key) == 1;
+	EVP_PKEY_free(key);
+	return ok;
+}
+
 static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 {
 	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-	const char *why = NULL;
+	const char *why = NULL, *key_why = NULL;
+	char key_err[96];
 
 	if (ctx) { SSL_CTX_set_default_passwd_cb(ctx, no_passphrase); }
 	if (!ctx) {
@@ -250,10 +298,13 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 								 : !SSL_CTX_set_default_verify_paths(ctx)) {
 		/* a configured CA is the only trust anchor; otherwise the system store */
 		why = "cannot load ssl-cacert-file";
-	} else if (c->tls_client_cert[0] && (SSL_CTX_use_certificate_chain_file(ctx, c->tls_client_cert) != 1 ||
-										 SSL_CTX_use_PrivateKey_file(ctx, c->tls_client_key, SSL_FILETYPE_PEM) != 1 ||
-										 SSL_CTX_check_private_key(ctx) != 1)) {
-		why = "cannot load ssl-cert-path and ssl-key-path, or they do not match";
+	} else if (c->tls_client_cert[0] && SSL_CTX_use_certificate_chain_file(ctx, c->tls_client_cert) != 1) {
+		why = "cannot load ssl-cert-path";
+	} else if (c->tls_client_cert[0] && !use_key(ctx, c->tls_client_key, &key_why)) {
+		(void)snprintf(key_err, sizeof(key_err), "ssl-key-path %s", key_why ? key_why : "cannot be loaded");
+		why = key_err;
+	} else if (c->tls_client_cert[0] && SSL_CTX_check_private_key(ctx) != 1) {
+		why = "ssl-cert-path and ssl-key-path do not match";
 	}
 	if (why) {
 		(void)snprintf(err, errlen, "%s", why);
@@ -297,6 +348,13 @@ static tap_vhost_t *vhost_new(const tap_conf_t *c, char *err, size_t errlen)
 	return v;
 }
 
+static void vhost_free(tap_vhost_t *v)
+{
+	lws_vhost_destroy(v->vh);
+	SSL_CTX_free(v->tls);
+	free(v);
+}
+
 /* Destroys vhosts that are no longer current and have no connection. */
 static void vhost_gc(void)
 {
@@ -312,15 +370,14 @@ static void vhost_gc(void)
 			continue;
 		}
 		*pp = v->next;
-		lws_vhost_destroy(v->vh);
-		SSL_CTX_free(v->tls);
-		free(v);
+		vhost_free(v);
 	}
 }
 
 static void reload_service(void)
 {
 	tap_vhost_t *v;
+	tap_conf_t *conf;
 	char err[128] = "";
 
 	pthread_mutex_lock(&ws.reload_mutex);
@@ -328,14 +385,27 @@ static void reload_service(void)
 		pthread_mutex_unlock(&ws.reload_mutex);
 		return;
 	}
+	/* from here the asker may give up, but no longer free conf */
+	ws.reload = RELOAD_BUSY;
+	conf = ws.reload_conf;
 	pthread_mutex_unlock(&ws.reload_mutex);
-	/* reload_conf stays valid: the asking thread waits for the answer */
-	v = vhost_new(ws.reload_conf, err, sizeof(err));
+	v = vhost_new(conf, err, sizeof(err));
+	pthread_mutex_lock(&ws.reload_mutex);
+	if (ws.reload == RELOAD_ABANDONED) {
+		/* the asker answered -ERR: this reload must change nothing, and its secrets go */
+		ws.reload_conf = NULL;
+		ws.reload = RELOAD_IDLE;
+		pthread_cond_broadcast(&ws.reload_cond);
+		pthread_mutex_unlock(&ws.reload_mutex);
+		if (v) { vhost_free(v); }
+		explicit_bzero(conf, sizeof(*conf));
+		free(conf);
+		return;
+	}
 	if (v) {
 		v->next = ws.vhosts;
 		ws.vhosts = v;
 	}
-	pthread_mutex_lock(&ws.reload_mutex);
 	ws.reload = v ? RELOAD_OK : RELOAD_FAILED;
 	(void)snprintf(ws.reload_err, sizeof(ws.reload_err), "%s", err);
 	pthread_cond_broadcast(&ws.reload_cond);
@@ -1083,7 +1153,7 @@ void tap_ws_wake(tap_t *t)
 	if (tap_reg_wake(&tap_globals.reg, &t->node)) { tap_ws_poke(); }
 }
 
-switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
+switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 {
 	struct timespec until;
 	int64_t ns;
@@ -1099,11 +1169,11 @@ switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
 	until.tv_sec += (time_t)(ns / 1000000000);
 	until.tv_nsec = (long)(ns % 1000000000);
 	pthread_mutex_lock(&ws.reload_mutex);
-	/* one reload at a time */
-	while (ws.reload == RELOAD_ASKED) {
+	/* one reload at a time, including one given up on that the service thread still builds */
+	while (ws.reload != RELOAD_IDLE) {
 		if (pthread_cond_timedwait(&ws.reload_cond, &ws.reload_mutex, &until)) { break; }
 	}
-	if (ws.reload == RELOAD_ASKED) {
+	if (ws.reload != RELOAD_IDLE) {
 		pthread_mutex_unlock(&ws.reload_mutex);
 		(void)snprintf(err, errlen, "another reload is running");
 		return SWITCH_STATUS_FALSE;
@@ -1111,18 +1181,27 @@ switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen)
 	ws.reload_conf = conf;
 	ws.reload = RELOAD_ASKED;
 	lws_cancel_service(ws.ctx);
-	while (ws.reload == RELOAD_ASKED) {
+	while (ws.reload == RELOAD_ASKED || ws.reload == RELOAD_BUSY) {
 		if (pthread_cond_timedwait(&ws.reload_cond, &ws.reload_mutex, &until)) { break; }
 	}
 	r = ws.reload;
 	if (r == RELOAD_ASKED) {
+		/* never taken: withdrawn, and the caller keeps conf */
+		ws.reload = RELOAD_IDLE;
+		ws.reload_conf = NULL;
+		r = RELOAD_FAILED;
+		(void)snprintf(err, errlen, "the service thread did not answer in time");
+	} else if (r == RELOAD_BUSY) {
+		/* taken: the service thread drops what it builds, and wipes and frees conf */
+		ws.reload = RELOAD_ABANDONED;
 		(void)snprintf(err, errlen, "the service thread did not answer in time");
 	} else {
 		(void)snprintf(err, errlen, "%s", ws.reload_err);
 		ws.reload = RELOAD_IDLE;
+		ws.reload_conf = NULL;
 	}
 	pthread_mutex_unlock(&ws.reload_mutex);
-	return r == RELOAD_OK ? SWITCH_STATUS_SUCCESS : r == RELOAD_ASKED ? SWITCH_STATUS_TIMEOUT : SWITCH_STATUS_FALSE;
+	return r == RELOAD_OK ? SWITCH_STATUS_SUCCESS : r == RELOAD_BUSY ? SWITCH_STATUS_TIMEOUT : SWITCH_STATUS_FALSE;
 }
 
 /* Frees whatever tap_ws_start made. The service thread must have ended. */

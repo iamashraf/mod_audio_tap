@@ -26,7 +26,8 @@ unit-threads-in:
 # Integration test: the runtime image with a test config, and a runner container in its network
 # namespace. The FreeSWITCH container has no network beyond loopback. Artefacts land in build/it.
 # SSL_CERT_FILE makes the throwaway sys-ca OpenSSL's system store, for test_system_trust_store.
-# IT_CRED is a test-only cred for test_cred_from_environment.
+# IT_CRED is a test-only cred for test_cred_from_environment. DNS goes to 127.0.0.1 (IT_RESOLV), where a test
+# may answer, or swallow queries to make a lookup hang; port 53 needs the namespaced sysctl, no capability.
 IT_IMAGE := localhost/audio-tap-it
 IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
@@ -36,10 +37,12 @@ IT_SOAK ?= 0
 PYTEST_IT ?=
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
 	--security-opt no-new-privileges --read-only --tmpfs /tmp -e SSL_CERT_FILE=/it/pki/sys-ca.crt \
-	-e "IT_CRED=it-user:pa ss:7f3a9c" \
+	-e "IT_CRED=it-user:pa ss:7f3a9c" --sysctl net.ipv4.ip_unprivileged_port_start=53 \
+	$(if $(IT_RESOLV),-v $(IT_RESOLV):/etc/resolv.conf:ro) \
 	$(foreach d,db log run recordings cache storage,--tmpfs /usr/local/freeswitch/$(d):mode=1777) \
 	-v $(IT_VOLUME):/it $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
 IT_FS_IMAGE ?= $(RUNTIME_IMAGE)
+IT_RESOLV ?= $(CURDIR)/build/it/resolv.conf
 IT_FS_CMD ?= freeswitch -nonat -nf -nort -c -conf /it/conf -log /usr/local/freeswitch/log -db /usr/local/freeswitch/db
 
 it-image:
@@ -47,6 +50,7 @@ it-image:
 
 # Fresh volume: test config, throwaway PKI, a random event socket password.
 it-setup: it-image
+	mkdir -p build/it && printf 'nameserver 127.0.0.1\noptions timeout:3 attempts:2\n' > build/it/resolv.conf
 	-$(PODMAN) rm -f $(IT_FS) >/dev/null 2>&1
 	-$(PODMAN) volume rm -f $(IT_VOLUME) >/dev/null 2>&1
 	$(PODMAN) volume create $(IT_VOLUME) >/dev/null
@@ -152,9 +156,9 @@ IMAGE_ARGS += --build-arg LWS_EXTRA_CMAKE=$(LWS_EXTRA_CMAKE)
 adns-check:
 	mkdir -p build/it
 	printf 'nameserver 127.0.0.1\n' > build/it/resolv-local.conf
-	-$(ADNS_MAKE)
+	-$(ADNS_MAKE) IT_RESOLV=
 	cp build/it/memcheck.log build/it/adns-default.log
-	-$(ADNS_MAKE) IT_FS_EXTRA="-v $(CURDIR)/build/it/resolv-local.conf:/etc/resolv.conf:ro"
+	-$(ADNS_MAKE) IT_RESOLV=$(CURDIR)/build/it/resolv-local.conf
 	cp build/it/memcheck.log build/it/adns-local.log
 
 .PHONY: adns-check

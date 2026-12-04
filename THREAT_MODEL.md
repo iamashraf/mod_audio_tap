@@ -53,7 +53,8 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 
 - Logs, events and `status` hide the URL query but show its path.
 - The module never logs handshake headers. It keeps libwebsockets logging at errors and warnings, because lower levels print the headers.
-- The module wipes option and config buffers that hold secrets when it frees them.
+- The module wipes option and config buffers that hold secrets when it frees them. Options text that cJSON would refuse is refused before cJSON copies it, so no unwiped copy is left.
+- The client key is read from the same open file whose permissions were checked.
 - FreeSWITCH still exposes API arguments, dialplan arguments and channel variables. This and the wiping exceptions are in [docs/LIMITS.md](docs/LIMITS.md#secrets).
 
 ### Hostile call input
@@ -70,7 +71,7 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 ## Not protected against
 
 - A trusted operator who sends audio to the wrong receiver.
-- The limits in [docs/LIMITS.md](docs/LIMITS.md#secrets), such as a key file swapped after its permission check.
+- The limits in [docs/LIMITS.md](docs/LIMITS.md#secrets).
 
 ## Deployment checklist
 

@@ -220,14 +220,11 @@ static void test_server(void)
 	/* brackets inside strings do not count as nesting */
 	assert(srv("{\"type\":\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\\\"{\"}", r, sizeof(r)) == TAP_SRV_OTHER);
 
-	/* A limit of FreeSWITCH's cJSON 1.7.12, stated in docs/PROTOCOL.md: it reads at most 63 characters
-	 * of a number, and what is left over makes the message invalid, even in a member that is ignored.
-	 * Newer releases read the whole number. */
+	/* FreeSWITCH's cJSON 1.7.12 reads at most 63 characters of a number, and newer releases read more. The
+	 * strict check before cJSON refuses longer ones with either, even in a member that is ignored. */
 	for (i = 63; i <= 64; i++) {
-		int cut = i > 63 && CJSON_VERSION_MAJOR == 1 && CJSON_VERSION_MINOR == 7 && CJSON_VERSION_PATCH <= 12;
-
 		(void)snprintf(deep, sizeof(deep), "{\"type\":\"x\",\"n\":1%0*d}", (int)i - 1, 0);
-		assert(srv(deep, r, sizeof(r)) == (cut ? TAP_SRV_INVALID : TAP_SRV_OTHER));
+		assert(srv(deep, r, sizeof(r)) == (i > 63 ? TAP_SRV_INVALID : TAP_SRV_OTHER));
 	}
 
 	/* nesting is capped: the parser is recursive and runs on a service thread */

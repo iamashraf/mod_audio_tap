@@ -50,6 +50,7 @@ Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with
 Limits on a server message. One that breaks them is invalid and ignored:
 - UTF-8, no longer than the configured maximum, no `\u0000`, nesting of at most 32.
 - Number literals of at most 63 characters, also in unknown members. FreeSWITCH's JSON parser cannot read longer ones.
+- Strict JSON (RFC 8259): no control characters inside strings, and a `\u` surrogate only as a high and low pair.
 
 ## audio.drachtio.org compatibility
 One text frame holding the metadata JSON object, then binary frames of raw L16 PCM without header. No events or resume.

@@ -28,7 +28,7 @@ All fields are optional. The JSON must be one object of at most 16384 bytes. Unk
 | `mix` | `stereo`, `mono-caller`, `mono-agent`, `mixed` | `stereo` | Stereo: left is what FreeSWITCH reads from the channel (`caller`), right is what it writes to it (`agent`). |
 | `subprotocol` | `audio-tap.v1`, `audio.drachtio.org` | `default-subprotocol` | |
 | `metadata` | JSON object | `{}` | Sent in `start`. Keys must be unique; numbers must be below 2^53. |
-| `headers` | object of strings | none | Up to 16. Names up to 64 token characters, values up to 1024 printable ASCII characters or tabs. |
+| `headers` | object of strings | none | Up to 16. Names up to 64 token characters, values up to 1024 printable ASCII characters or tabs. Write a tab as `\t`: the options must be strict JSON. |
 | `auth` | `{"bearer":"<token>"}` | none | Up to 4096 printable ASCII characters, no spaces. |
 
 `headers` refuses `Host`, `Authorization`, `Upgrade`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Origin`, `TE`, `Expect` and `Sec-WebSocket-*`, in any case.

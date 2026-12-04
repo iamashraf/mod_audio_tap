@@ -26,5 +26,8 @@
 ### Fixed
 
 - `wss://` to an IPv6 address now connects. libwebsockets cut the host at its first colon, so the certificate check always failed. The module now checks the address itself and still refuses a certificate that does not name it.
+- Options text that failed to parse left copies of its token in freed memory. JSON is now checked strictly (RFC 8259) before cJSON sees it, so cJSON only parses text it accepts, and that tree is wiped. Control characters inside strings and lone surrogates are now refused.
+- A reload that timed out answered `-ERR` but could still apply its TLS files later, and its config stayed in memory. It now changes nothing, and its config is wiped and freed.
+- The client key is read from the file whose permissions were checked, not opened again by path.
 
 Security: [THREAT_MODEL.md](THREAT_MODEL.md). Known limits: [docs/LIMITS.md](docs/LIMITS.md).

@@ -186,9 +186,13 @@ switch_status_t tap_ws_start(const tap_conf_t *conf);
 /* Stops the service thread and frees what is left. Taps must have no bug by then. */
 void tap_ws_stop(void);
 /* Builds a vhost for conf's TLS material on the service thread and makes it the one new connections
- * use. Waits for the answer. SWITCH_STATUS_TIMEOUT: no answer in time, and the service thread may still
- * read conf, so the caller must leave it allocated. */
-switch_status_t tap_ws_reload(const tap_conf_t *conf, char *err, size_t errlen);
+ * use. Waits up to 5 s for the answer. conf must come from malloc. SWITCH_STATUS_TIMEOUT: the service
+ * thread had already taken conf; it drops the vhost it builds and wipes and frees conf, so the reload
+ * changes nothing. Any other answer leaves conf with the caller. */
+switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen);
+/* Opens path for reading and checks the opened file: a regular file, and for a secret no access by other
+ * users. The descriptor, or -1 with *why set. Any thread. */
+int tap_open_checked(const char *path, int secret, const char **why);
 /* Queues t for the service thread and wakes it. The caller holds the tap alive. */
 void tap_ws_wake(tap_t *t);
 /* Wakes the service thread without a tap. Any thread. */

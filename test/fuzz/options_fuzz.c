@@ -18,6 +18,7 @@
 
 /* Options JSON, URL parser and URL redaction. Run with `make fuzz`. */
 #include "tap_options.h"
+#include "tap_text.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -34,6 +35,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 	memcpy(in, data, len);
 	in[len] = '\0';
 
+	/* what the strict check passes, cJSON parses: a refusal by cJSON would leave the text unwiped */
+	if (tap_json_object_ok(in, len)) {
+		cJSON *obj = cJSON_ParseWithOpts(in, NULL, 1);
+
+		assert(cJSON_IsObject(obj));
+		cJSON_Delete(obj);
+	}
 	if (tap_options_parse(in, &o, err, sizeof(err)) == 0) {
 		assert(o.metadata_json && o.metadata_json[0] == '{' && o.header_count <= TAP_HEADERS_MAX);
 		assert(o.rate == 8000 || o.rate == 16000 || o.rate == 24000 || o.rate == 48000);
