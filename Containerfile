@@ -2,6 +2,8 @@
 # Stages: freeswitch (FreeSWITCH + libwebsockets, with headers) -> builder (module) -> runtime.
 # Build through make, which passes the versions from versions.env.
 # Sources and package lists live on tmpfs mounts, so they never reach a layer.
+# The image that builder and runtime take FreeSWITCH from: the freeswitch stage below, or a prebuilt copy of it.
+ARG FS_BASE=freeswitch
 ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${DEBIAN} AS freeswitch
@@ -92,7 +94,9 @@ ENV PATH=/usr/local/freeswitch/bin:$PATH \
 USER 10001:10001
 CMD ["freeswitch", "-nonat", "-nf", "-nort", "-c"]
 
-FROM freeswitch AS builder
+FROM ${FS_BASE} AS fsbase
+
+FROM fsbase AS builder
 USER root
 WORKDIR /src
 COPY Makefile versions.env *.c *.h ./
@@ -109,12 +113,12 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
  && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
  && groupadd -g 10001 freeswitch \
  && useradd -u 10001 -g 10001 -M -d /usr/local/freeswitch -s /usr/sbin/nologin freeswitch
-COPY --from=freeswitch /usr/local/lib/ /usr/local/lib/
-COPY --from=freeswitch /usr/local/freeswitch/bin/ /usr/local/freeswitch/bin/
-COPY --from=freeswitch /usr/local/freeswitch/lib/ /usr/local/freeswitch/lib/
-COPY --from=freeswitch /usr/local/freeswitch/mod/ /usr/local/freeswitch/mod/
-COPY --from=freeswitch /usr/local/freeswitch/conf/ /usr/local/freeswitch/conf/
-COPY --from=freeswitch /etc/ld.so.conf.d/freeswitch.conf /etc/ld.so.conf.d/
+COPY --from=fsbase /usr/local/lib/ /usr/local/lib/
+COPY --from=fsbase /usr/local/freeswitch/bin/ /usr/local/freeswitch/bin/
+COPY --from=fsbase /usr/local/freeswitch/lib/ /usr/local/freeswitch/lib/
+COPY --from=fsbase /usr/local/freeswitch/mod/ /usr/local/freeswitch/mod/
+COPY --from=fsbase /usr/local/freeswitch/conf/ /usr/local/freeswitch/conf/
+COPY --from=fsbase /etc/ld.so.conf.d/freeswitch.conf /etc/ld.so.conf.d/
 COPY --from=builder /out/ /
 COPY conf/autoload_configs/audio_tap.conf.xml /usr/local/freeswitch/conf/autoload_configs/
 RUN ldconfig \
