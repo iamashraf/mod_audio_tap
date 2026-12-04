@@ -36,13 +36,15 @@
 #define TAP_PATH_MAX 1024
 /* Room for every value plus one byte: a value that fills the buffer may have been cut by the reader. */
 #define TAP_NUM_MAX 16
+/* HTTP Basic user:password from the config. Its base64 stays below the bearer the handshake has room for. */
+#define TAP_CRED_MAX 1024
 
 typedef struct {
 	char default_url[TAP_URL_MAX + 2];
 	char default_subprotocol[TAP_NUM_MAX * 2];
 	char allow_insecure[TAP_NUM_MAX], tls_verify[TAP_NUM_MAX];
 	char tls_ca_file[TAP_PATH_MAX + 2], tls_client_cert[TAP_PATH_MAX + 2], tls_client_key[TAP_PATH_MAX + 2];
-	char auth_bearer[TAP_BEARER_MAX + 2];
+	char auth_bearer[TAP_BEARER_MAX + 2], cred[TAP_CRED_MAX + 2], auth_scheme[TAP_NUM_MAX];
 	char connect_timeout_ms[TAP_NUM_MAX], ping_interval_s[TAP_NUM_MAX], ping_timeout_s[TAP_NUM_MAX];
 	char buffer_seconds[TAP_NUM_MAX], reconnect_min_ms[TAP_NUM_MAX], reconnect_max_ms[TAP_NUM_MAX];
 	char max_taps[TAP_NUM_MAX], max_message_bytes[TAP_NUM_MAX];
@@ -55,6 +57,7 @@ typedef struct {
 	char tls_ca_file[TAP_PATH_MAX + 1]; /* empty: the system store */
 	char tls_client_cert[TAP_PATH_MAX + 1], tls_client_key[TAP_PATH_MAX + 1];
 	char auth_bearer[TAP_BEARER_MAX + 1]; /* secret */
+	char cred[TAP_CRED_MAX + 1];		  /* secret: user:password for HTTP Basic */
 	int connect_timeout_ms, ping_interval_s, ping_timeout_s, buffer_seconds;
 	int reconnect_min_ms, reconnect_max_ms, max_taps, max_message_bytes;
 } tap_conf_t;

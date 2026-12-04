@@ -43,7 +43,7 @@ static void test_conf_defaults(void)
 	assert(c.connect_timeout_ms == 3000 && c.ping_interval_s == 15 && c.ping_timeout_s == 30);
 	assert(c.buffer_seconds == 5 && c.reconnect_min_ms == 250 && c.reconnect_max_ms == 4000);
 	assert(c.max_taps == 200 && c.max_message_bytes == 65536);
-	assert(!c.tls_ca_file[0] && !c.tls_client_cert[0] && !c.auth_bearer[0]);
+	assert(!c.tls_ca_file[0] && !c.tls_client_cert[0] && !c.auth_bearer[0] && !c.cred[0]);
 }
 
 static void test_conf_values(void)
@@ -69,6 +69,33 @@ static void test_conf_values(void)
 	assert(!strcmp(c.default_url, "wss://rx.example:9443/tap") && c.default_subprotocol == TAP_SUB_DRACHTIO);
 	assert(c.allow_insecure && !strcmp(c.tls_client_key, "/etc/c.key") && !strcmp(c.auth_bearer, "s3cr3t-token"));
 	assert(c.ping_interval_s == 5 && c.ping_timeout_s == 6 && c.reconnect_max_ms == 100 && c.max_taps == 10000);
+	assert(!c.cred[0]);
+}
+
+static void test_conf_cred(void)
+{
+	tap_conf_raw_t raw;
+	tap_conf_t c;
+	char err[128];
+
+	/* split at the first colon: the password may hold colons and spaces, and may be empty */
+	memset(&raw, 0, sizeof(raw));
+	SET(raw, cred, "u ser:p ss:w~");
+	SET(raw, auth_scheme, "Basic");
+	assert(parse(&raw, &c) == 0 && !strcmp(c.cred, "u ser:p ss:w~"));
+	SET(raw, cred, "u:");
+	assert(parse(&raw, &c) == 0 && !strcmp(c.cred, "u:"));
+
+	/* not with auth-bearer: the reason names both and quotes neither */
+	SET(raw, auth_bearer, "tok3n");
+	assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1 && strstr(err, "auth-bearer") && strstr(err, "cred"));
+	assert(!strstr(err, "tok3n") && !c.cred[0] && !c.auth_bearer[0]);
+
+	/* any scheme but basic: the reason says which are not supported */
+	memset(&raw, 0, sizeof(raw));
+	SET(raw, auth_scheme, "digest");
+	assert(tap_conf_parse(&raw, &c, err, sizeof(err)) == -1);
+	assert(strstr(err, "auth-scheme") && strstr(err, "digest") && strstr(err, "ntlm") && strstr(err, "gss"));
 }
 
 /* Each row breaks one rule. */
@@ -77,15 +104,30 @@ static const struct {
 	size_t off, size;
 	const char *value;
 } refused_rows[] = {
-	ROW(tls_verify, "false"),		  ROW(tls_verify, "no"),
-	ROW(allow_insecure, "maybe"),	  ROW(default_subprotocol, "audio-tap.v2"),
-	ROW(connect_timeout_ms, "0"),	  ROW(connect_timeout_ms, "12x"),
-	ROW(connect_timeout_ms, "-5"),	  ROW(connect_timeout_ms, " 300"),
-	ROW(ping_interval_s, "30"),										 /* not below the default timeout */
-	ROW(buffer_seconds, "61"),		  ROW(reconnect_min_ms, "5000"), /* above the default max */
-	ROW(max_taps, "10001"),			  ROW(max_message_bytes, "100"),
-	ROW(max_taps, "999999999999999"),									  /* fills the buffer: may have been cut */
-	ROW(auth_bearer, "has space"),	  ROW(tls_client_cert, "/etc/c.pem"), /* without the key */
+	ROW(tls_verify, "false"),
+	ROW(tls_verify, "no"),
+	ROW(allow_insecure, "maybe"),
+	ROW(default_subprotocol, "audio-tap.v2"),
+	ROW(connect_timeout_ms, "0"),
+	ROW(connect_timeout_ms, "12x"),
+	ROW(connect_timeout_ms, "-5"),
+	ROW(connect_timeout_ms, " 300"),
+	ROW(ping_interval_s, "30"), /* not below the default timeout */
+	ROW(buffer_seconds, "61"),
+	ROW(reconnect_min_ms, "5000"), /* above the default max */
+	ROW(max_taps, "10001"),
+	ROW(max_message_bytes, "100"),
+	ROW(max_taps, "999999999999999"), /* fills the buffer: may have been cut */
+	ROW(auth_bearer, "has space"),
+	ROW(tls_client_cert, "/etc/c.pem"), /* without the key */
+	ROW(cred, "nocolon"),
+	ROW(cred, ":nouser"),
+	ROW(cred, "u:p\tw"),
+	ROW(cred, "u:p\x7fw"),
+	ROW(cred, "u:p\r\nX-Evil: 1"),
+	ROW(cred, "u:caf\xc3\xa9"),
+	ROW(auth_scheme, "kerberos"),
+	ROW(auth_scheme, "any"),
 };
 #undef ROW
 
@@ -117,6 +159,12 @@ static void test_conf_too_long(void)
 	memset(&raw, 0, sizeof(raw));
 	memset(raw.auth_bearer, 'a', sizeof(raw.auth_bearer) - 2); /* exactly TAP_BEARER_MAX */
 	assert(parse(&raw, &c) == 0 && strlen(c.auth_bearer) == TAP_BEARER_MAX);
+	memset(&raw, 0, sizeof(raw));
+	memset(raw.cred, 'a', TAP_CRED_MAX);
+	raw.cred[1] = ':';
+	assert(parse(&raw, &c) == 0 && strlen(c.cred) == TAP_CRED_MAX);
+	raw.cred[TAP_CRED_MAX] = 'a';
+	assert(parse(&raw, &c) == -1 && !c.cred[0]);
 }
 
 static void test_fail_class(void)
@@ -237,6 +285,7 @@ int main(void)
 	test_conf_values();
 	test_conf_refused();
 	test_conf_too_long();
+	test_conf_cred();
 	test_fail_class();
 	test_backoff();
 	test_window();

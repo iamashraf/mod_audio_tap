@@ -5,7 +5,7 @@ What mod_audio_tap protects, from whom, and what it leaves to you. It covers onl
 ## Assets
 
 - Call audio and DTMF digits, which can hold card numbers and other personal data.
-- Bearer tokens, handshake header values and the mTLS client key.
+- Bearer tokens, the `cred` password, handshake header values and the mTLS client key.
 - Call metadata: caller and callee numbers, SIP Call-ID, `metadata` from the start options.
 - The media thread: a stall there degrades the call itself.
 
@@ -26,7 +26,7 @@ flowchart LR
 
 Anyone who can run `audio_tap`, edit the dialplan, set channel variables, or write the config or key files is trusted. They choose where call audio goes, and can send it with a per-start bearer to any receiver.
 
-A starter cannot redirect the config `auth-bearer`. It goes only to `default-url`'s scheme, host and port. If `default-url` is `ws://`, it travels in clear text.
+A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `default-url`'s scheme, host and port. `cred` goes only over `wss://`. If `default-url` is `ws://`, `auth-bearer` travels in clear text.
 
 ## Threats and mitigations
 
@@ -77,4 +77,4 @@ A starter cannot redirect the config `auth-bearer`. It goes only to `default-url
 - Restrict event socket access. Anyone with it can start taps and read their arguments.
 - Set `ssl-cacert-file` to your own CA, so only your receivers are trusted.
 - Leave `allow-insecure` off.
-- Put the token in `auth-bearer` with a `wss://` `default-url`, set from the environment.
+- Put the token in `auth-bearer`, or the password in `cred`, with a `wss://` `default-url`, set from the environment.

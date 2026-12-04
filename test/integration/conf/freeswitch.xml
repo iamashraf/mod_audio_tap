@@ -3,6 +3,8 @@
      listens on loopback inside a container with no network, with a password generated per run. -->
 <document type="freeswitch/xml">
   <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /it/esl.pw"/>
+  <!-- test_cred_from_environment: IT_CRED comes from the container environment (mk/module.mk) -->
+  <X-PRE-PROCESS cmd="env-set" data="it_cred=$IT_CRED"/>
   <section name="configuration">
     <configuration name="switch.conf">
       <settings>

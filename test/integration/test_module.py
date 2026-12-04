@@ -5,6 +5,7 @@ Runs inside a container that shares the network namespace of a FreeSWITCH contai
 `make integration`). Calls are loopback pairs: the tapped leg reads a 440 Hz tone (caller, left) and
 plays a 1000 Hz tone (agent, right). Every receiver run must end with zero protocol violations.
 """
+import base64
 import json
 import math
 import os
@@ -33,6 +34,8 @@ CALL_SECONDS = float(os.environ.get("IT_CALL_SECONDS", "30"))
 BASE = {"ssl-cacert-file": str(PKI / "ca.crt"), "ping-interval-s": "1", "ping-timeout-s": "3",
         "reconnect-min-ms": "100", "reconnect-max-ms": "1000"}
 TOKEN = "it-token-7f3a9c0e5b"
+CRED = "it-user:pa ss:7f3a9c"  # also set in mk/module.mk as IT_CRED, for test_cred_from_environment
+CRED_FORMS = (CRED, CRED.split(":", 1)[1], base64.b64encode(CRED.encode()).decode())
 
 
 # --- helpers ---------------------------------------------------------------------------------------
@@ -476,6 +479,141 @@ def test_withheld_warning_wording(fs, ev):
     warned, = withheld_after(ev, before, rx.port)
     assert "default-url is not set" in warned
     clean(rx.stop())
+
+
+def cred_receiver(name, *args):
+    cred_file = OUT / "cred"
+    cred_file.write_text(CRED)
+    return Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / name),
+                 "--cred-file", str(cred_file), *args])
+
+
+def cred_withheld_after(ev, before, url):
+    """The cred withheld warnings logged since `before`, once the start to `url` has logged its started line."""
+    wait_for(lambda: f"started to {url}" in ev.log_text()[before:], what="started line")
+    return [line for line in ev.log_text()[before:].splitlines() if "cred withheld" in line]
+
+
+def assert_cred_hidden(ev, *texts):
+    """No form of the cred in the log, in any event, or in the given texts."""
+    seen = ev.log_text() + "".join(json.dumps(e) for e in ev.events) + "".join(texts)
+    assert [form for form in CRED_FORMS if form in seen] == []
+
+
+def tls_receiver_args():
+    return ["--cert", str(PKI / "server.crt"), "--key", str(PKI / "server.key")]
+
+
+def test_basic_cred(fs, ev):
+    """The config cred goes as HTTP Basic over wss:// to default-url's origin. A wrong password gets a 401 and
+    slow retries, as a wrong bearer does. No form of the cred shows in the log, events, status or stats."""
+    rx = cred_receiver("basic", *tls_receiver_args())
+    assert configure(fs, cred=CRED, default_url=wss(rx.port, "/other")) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    seen = json.dumps(status(fs, uuid)) + json.dumps(stats(fs))
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    # a reload brings the new cred to new taps
+    assert configure(fs, cred="it-user:wrong", default_url=wss(rx.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    time.sleep(3)
+    seen += json.dumps(status(fs, uuid))
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert len(ev.matching("connect_failed", uuid)) <= 8
+    summary = rx.stop()
+    assert [c["start"] is not None for c in clean(summary)] == [True]
+    assert summary["rejected_401"] >= 1
+    assert_cred_hidden(ev, seen)
+
+
+def test_cred_withheld_cross_origin(fs, ev):
+    """A start to another origin runs without the cred and logs one warning."""
+    rx = cred_receiver("basic-other", *tls_receiver_args())
+    assert configure(fs, cred=CRED, default_url="wss://localhost:1/tap") == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    warned, = cred_withheld_after(ev, before, wss(rx.port))
+    assert "not default-url's" in warned
+    assert rx.stop()["rejected_401"] >= 1
+    assert_cred_hidden(ev)
+
+
+def test_cred_withheld_over_ws(fs, ev):
+    """default-url's own origin, but ws://: the cred never travels in clear text. One warning, and a 401."""
+    rx = cred_receiver("basic-ws", "--insecure")
+    url = f"ws://127.0.0.1:{rx.port}/tap"
+    assert configure(fs, cred=CRED, default_url=url, allow_insecure="true") == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert start(fs, uuid, url) == "+OK"
+    reason = json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    assert "unauthorized" in reason, reason
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    warned, = cred_withheld_after(ev, before, url)
+    assert "not wss://" in warned
+    assert rx.stop()["rejected_401"] >= 1
+    assert_cred_hidden(ev)
+
+
+def test_own_bearer_replaces_cred(fs, ev):
+    """A per-start bearer or audio_tap_bearer replaces the config cred for that tap, with no warning."""
+    own = "own-" + TOKEN
+    token_file = OUT / "own-token"
+    token_file.write_text(own)
+    rx = receiver("basic-own", "--token-file", str(token_file))
+    assert configure(fs, cred=CRED, default_url=wss(rx.port)) == "+OK"
+    before = len(ev.log_text())
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"auth": {"bearer": own}}) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_bearer {own}").startswith("+OK")
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    summary = rx.stop()
+    assert len([c for c in clean(summary) if c["start"]]) == 2 and summary["rejected_401"] == 0
+    assert cred_withheld_after(ev, before, wss(rx.port)) == []
+
+
+def test_cred_from_environment(fs, ev):
+    """cred="$${it_cred}": env-set in freeswitch.xml copies it from the FreeSWITCH container's environment."""
+    rx = cred_receiver("basic-env", *tls_receiver_args())
+    assert configure(fs, cred="$${it_cred}", default_url=wss(rx.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert [c["start"] is not None for c in clean(rx.stop())] == [True]
+
+
+@pytest.mark.parametrize("params,why", [
+    ({"cred": "no-colon"}, "cred must be user:password"), ({"cred": ":no-user"}, "cred needs a user"),
+    ({"cred": "u:tab&#9;here"}, "cred must be printable ASCII"), ({"cred": "u:" + "x" * 1100}, "cred is too long"),
+    ({"cred": CRED, "auth_bearer": TOKEN}, "auth-bearer"),
+    ({"auth_scheme": "digest"}, "digest"), ({"cred": CRED, "auth_scheme": "NTLM"}, "ntlm"),
+])
+def test_cred_config_refused(fs, params, why):
+    """A bad cred or auth-scheme fails reload with a reason that never quotes the secret."""
+    reply = configure(fs, **params)
+    assert reply.startswith("-ERR") and why in reply, reply
+    assert not [s for s in (*CRED_FORMS, TOKEN, "no-colon", "no-user", "here") if s in reply]
 
 
 def test_reconnect_and_resume(fs, ev):

@@ -8,6 +8,7 @@
 - The `audio-tap.v1` protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)), and an `audio.drachtio.org` mode for receivers written for mod_audio_fork.
 - Stereo, mono and mixed audio at 8, 16, 24 or 48 kHz.
 - TLS 1.2+, mTLS and bearer tokens. The config token goes only to `default-url`'s origin. A start that does not get it logs one warning, and only if the tap starts.
+- HTTP Basic from the config: `cred` and `auth-scheme`, named as in FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr. `cred` goes only to `default-url`'s origin and only over `wss://`. A per-start bearer replaces it.
 - A critical log line if the libwebsockets service loop fails and its thread ends.
 - Reconnect with backoff, and resume with `last_seq`.
 - Pause and resume, plus DTMF and hold events.

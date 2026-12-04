@@ -54,15 +54,15 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
-| The config `auth-bearer` matches hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
+| The config `auth-bearer` and `cred` match hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
 
 ## Secrets
 
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
-| FreeSWITCH sends API arguments to every event socket listener, logs dialplan arguments, and puts channel variables in events and CDRs. | A bearer or header passed that way leaks. Use the config `auth-bearer`. | Test (API arguments only) |
+| FreeSWITCH sends API arguments to every event socket listener, logs dialplan arguments, and puts channel variables in events and CDRs. | A bearer or header passed that way leaks. Use the config `auth-bearer` or `cred`. | Test (API arguments only) |
 | `audio_tap_bearer` falls back to a FreeSWITCH global variable of that name. Any event socket user (`global_getvar`) or dialplan (`$${...}`) can read a global variable. | Set the token per channel or in the config `auth-bearer`. | Code |
-| A running tap keeps the token it started with. A reload that changes or removes `auth-bearer` does not reach it. | Stop and start the tap to drop an old token. | Code |
+| A running tap keeps the token or `cred` it started with. A reload that changes or removes them does not reach it. | Stop and start the tap to drop an old secret. | Code |
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
 | The key file is opened again after its permission check. | Keep it in a directory other users cannot write. | Code |
 | Options text that fails to parse is not wiped from memory. A timed-out reload leaves its config in memory. | A memory dump may hold them. | Code |

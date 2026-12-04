@@ -135,6 +135,21 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 			return fail(err, errlen, "auth-bearer has a character a header cannot carry");
 		}
 	}
+	if (text(raw->cred, sizeof(raw->cred), out->cred, sizeof(out->cred))) {
+		return fail(err, errlen, "cred is too long");
+	}
+	for (i = 0; out->cred[i]; i++) {
+		if ((unsigned char)out->cred[i] < 0x20 || (unsigned char)out->cred[i] > 0x7e) {
+			return fail(err, errlen, "cred must be printable ASCII");
+		}
+	}
+	if (out->cred[0] && !strchr(out->cred, ':')) { return fail(err, errlen, "cred must be user:password"); }
+	if (out->cred[0] == ':') { return fail(err, errlen, "cred needs a user before the colon"); }
+	if (out->cred[0] && out->auth_bearer[0]) { return fail(err, errlen, "cred and auth-bearer cannot both be set"); }
+	if (!fits(raw->auth_scheme, sizeof(raw->auth_scheme)) ||
+		(raw->auth_scheme[0] && strcasecmp(raw->auth_scheme, "basic") != 0)) {
+		return fail(err, errlen, "auth-scheme must be basic: digest, ntlm and gss are not supported");
+	}
 	if (NUM(connect_timeout_ms, "connect-timeout-ms", 3000, 100, 60000) ||
 		NUM(ping_interval_s, "ping-interval-s", 15, 1, 3600) || NUM(ping_timeout_s, "ping-timeout-s", 30, 2, 7200) ||
 		NUM(buffer_seconds, "buffer-seconds", 5, 1, 60) || NUM(reconnect_min_ms, "reconnect-min-ms", 250, 50, 60000) ||

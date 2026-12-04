@@ -11,6 +11,7 @@ message), by default only on the first connection so that the client's reconnect
 """
 import argparse
 import asyncio
+import base64
 import hmac
 import http
 import json
@@ -507,18 +508,21 @@ class Receiver:
         self.stopping = asyncio.Event()
         self.rejected_401 = 0
         self.token = args.token
+        self.cred = args.cred
 
     def check_bearer(self, ws, request):
         """Runs before the upgrade: anything returned here replaces the 101 response."""
-        if self.token is None:
+        if self.token is None and self.cred is None:
             return None
+        scheme = "Bearer" if self.token is not None else "Basic"
+        secret = self.token.encode() if self.token is not None else base64.b64encode(self.cred.encode())
         given = request.headers.get_all("Authorization")
-        expected = b"Bearer " + self.token.encode()
+        expected = scheme.encode() + b" " + secret
         if len(given) == 1 and hmac.compare_digest(given[0].encode("utf-8", "surrogateescape"), expected):
             return None
         self.rejected_401 += 1
         response = ws.respond(http.HTTPStatus.UNAUTHORIZED, "unauthorized\n")
-        response.headers["WWW-Authenticate"] = "Bearer"
+        response.headers["WWW-Authenticate"] = scheme
         return response
 
     def faults_due(self, connection):
@@ -620,6 +624,19 @@ def read_token(args):
     return os.environ.get("RECEIVER_TOKEN") or None
 
 
+def read_cred(args):
+    """user:password for HTTP Basic, from a file or the environment, like the token."""
+    if args.cred_file:
+        cred = Path(args.cred_file).read_text().strip()
+        if not cred:
+            raise ValueError("the file is empty")
+    else:
+        cred = os.environ.get("RECEIVER_CRED") or None
+    if cred is not None and cred.find(":") < 1:
+        raise ValueError("not user:password")
+    return cred
+
+
 def tls_context(args):
     if args.insecure:
         return None
@@ -641,6 +658,7 @@ def parse_args(argv):
     p.add_argument("--key", help="server private key (PEM)")
     p.add_argument("--client-ca", help="require a client certificate signed by this CA")
     p.add_argument("--token-file", help="require this bearer token (or set RECEIVER_TOKEN)")
+    p.add_argument("--cred-file", help="require HTTP Basic with this user:password (or set RECEIVER_CRED)")
     p.add_argument("--insecure", action="store_true", help="plain ws://")
     p.add_argument("--expect-restart", action="store_true",
                    help="accept resumed:true for a call this process never saw (the receiver was restarted)")
@@ -666,6 +684,12 @@ def parse_args(argv):
         args.token = read_token(args)
     except (OSError, ValueError) as exc:
         p.error(f"--token-file: {exc}")
+    try:
+        args.cred = read_cred(args)
+    except (OSError, ValueError) as exc:
+        p.error(f"--cred-file: {exc}")
+    if args.token and args.cred:
+        p.error("--token-file excludes --cred-file")
     return args
 
 

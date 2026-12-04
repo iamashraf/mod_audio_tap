@@ -39,7 +39,7 @@ Each value comes from the first source that has it:
 
 - URL: the argument (unless it is `default`), then `audio_tap_url`, then `default-url`.
 - Options: the argument, then `audio_tap_options`.
-- Bearer: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer`.
+- Authorization: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer` or `cred`.
 
 ## Config parameters
 
@@ -55,6 +55,8 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `ssl-cert-path` | none | mTLS. Set together with `ssl-key-path`. |
 | `ssl-key-path` | none | Unencrypted PEM. Must grant no permissions to other users. |
 | `auth-bearer` | none | Printable ASCII, no spaces, up to 4096. |
+| `cred` | none | `user:password` for HTTP Basic, split at the first `:`. The user must not be empty. Printable ASCII, spaces allowed, up to 1024. Sent only over `wss://`. Not with `auth-bearer`. |
+| `auth-scheme` | `basic` | Only `basic` is accepted. |
 | `connect-timeout-ms` | 3000 | 100 to 60000 |
 | `ping-interval-s` | 15 | 1 to 3600 |
 | `ping-timeout-s` | 30 | 2 to 7200, above `ping-interval-s` |

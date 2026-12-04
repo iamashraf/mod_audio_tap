@@ -26,6 +26,7 @@ unit-threads-in:
 # Integration test: the runtime image with a test config, and a runner container in its network
 # namespace. The FreeSWITCH container has no network beyond loopback. Artefacts land in build/it.
 # SSL_CERT_FILE makes the throwaway sys-ca OpenSSL's system store, for test_system_trust_store.
+# IT_CRED is a test-only cred for test_cred_from_environment.
 IT_IMAGE := localhost/audio-tap-it
 IT_VOLUME := audio-tap-it
 IT_FS := audio-tap-it-fs
@@ -35,6 +36,7 @@ IT_SOAK ?= 0
 PYTEST_IT ?=
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
 	--security-opt no-new-privileges --read-only --tmpfs /tmp -e SSL_CERT_FILE=/it/pki/sys-ca.crt \
+	-e "IT_CRED=it-user:pa ss:7f3a9c" \
 	$(foreach d,db log run recordings cache storage,--tmpfs /usr/local/freeswitch/$(d):mode=1777) \
 	-v $(IT_VOLUME):/it $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
 IT_FS_IMAGE ?= $(RUNTIME_IMAGE)

@@ -13,7 +13,8 @@ def main():
     fs = esl.Connection(password, timeout=600)
     tm.wait_for(lambda: fs.api("module_exists mod_audio_tap") == "true", 600, what="mod_audio_tap")
     tm.write_tone(tm.AGENT_TONE, 1000, 120)
-    rx = tm.receiver("vg")
+    rx = tm.cred_receiver("vg", *tm.tls_receiver_args())  # its taps send the config cred as HTTP Basic
+    assert tm.configure(fs, cred=tm.CRED, default_url=tm.wss(rx.port)) == "+OK"
     stopper = tm.receiver("vg-stop", "--stop-after", "100")
     uuid = tm.call(fs)
     steps = [

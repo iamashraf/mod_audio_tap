@@ -27,6 +27,11 @@
          and never when default-url is unset. Other URLs start without it and log a warning. Hosts
          compare as written, ignoring case: 127.0.0.1 and localhost are different hosts. -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
+    <!-- HTTP Basic instead of a bearer: user:password, from the environment as above. It follows the same
+         origin rule and goes only over wss://. Not with auth-bearer. A bearer in the start options or
+         audio_tap_bearer replaces it. auth-scheme accepts only basic. -->
+    <!-- <param name="cred" value="$${audio_tap_cred}"/> -->
+    <!-- <param name="auth-scheme" value="basic"/> -->
     <!-- Prefer this to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
          every api command with its arguments in an API event to all event socket listeners, logs dialplan
          application arguments, and puts channel variables in channel events and CDRs. -->

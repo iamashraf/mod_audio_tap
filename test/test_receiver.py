@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the test receiver: the real CLI in a subprocess, driven by a real WebSocket client."""
+import base64
 import json
 import os
 import queue
@@ -577,6 +578,35 @@ def test_good_bearer_from_a_file_is_accepted_and_never_printed(receiver, tmp_pat
     assert TOKEN not in json.dumps(r.summary) + "".join(r.log)
 
 
+CRED = "rx-user:pa ss:word"
+BASIC = "Basic " + base64.b64encode(CRED.encode()).decode()
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"Authorization": f"Bearer {CRED}"}, {"Authorization": "Basic " + base64.b64encode(b"rx-user:wrong").decode()},
+    {"Authorization": BASIC.lower()}, {"Authorization": "Basic \u00e9"},
+])
+def test_bad_basic_gets_401_with_a_basic_challenge(receiver, headers):
+    r = receiver(env={**os.environ, "RECEIVER_CRED": CRED})
+    with pytest.raises(InvalidStatus) as refused:
+        client(r, additional_headers=headers)
+    assert refused.value.response.status_code == 401
+    assert refused.value.response.headers["WWW-Authenticate"] == "Basic"
+    summary = r.stop()
+    assert (summary["rejected_401"], summary["connections"]) == (1, [])
+
+
+def test_good_basic_from_a_file_is_accepted_and_never_printed(receiver, tmp_path):
+    (tmp_path / "cred").write_text(CRED + "\n")
+    r = receiver("--cred-file", str(tmp_path / "cred"))
+    with client(r, additional_headers={"Authorization": BASIC}) as ws:
+        ws.send(start_msg())
+        ws.send(stop_msg())
+    assert r.stop()["violations_total"] == 0
+    printed = json.dumps(r.summary) + "".join(r.log)
+    assert CRED not in printed and "pa ss:word" not in printed and BASIC[6:] not in printed
+
+
 @pytest.fixture(scope="module")
 def pki(tmp_path_factory):
     path = tmp_path_factory.mktemp("pki")
@@ -650,11 +680,26 @@ def test_pki_keys_are_private_and_nothing_else_is_left(pki):
     (["--insecure", "--client-ca", "x.crt"], "--insecure excludes"),
     (["--insecure", "--token-file", "/dev/null"], "--token-file: the file is empty"),
     (["--insecure", "--token-file", "/nonexistent"], "--token-file: "),
+    (["--insecure", "--cred-file", "/dev/null"], "--cred-file: the file is empty"),
 ])
 def test_bad_options_do_not_start(tmp_path, args, reason):
     done = subprocess.run([sys.executable, str(HERE / "receiver.py"), "--port", "0", "--out", str(tmp_path), *args],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 2 and reason in done.stderr and "LISTENING" not in done.stderr
+
+
+@pytest.mark.parametrize("cred,token,reason", [
+    (":no-user", None, "--cred-file: not user:password"), ("no-colon", None, "--cred-file: not user:password"),
+    (CRED, TOKEN, "--token-file excludes --cred-file"),
+])
+def test_bad_cred_options_do_not_start(tmp_path, cred, token, reason):
+    (tmp_path / "cred").write_text(cred)
+    extra = ["--token-file", str(tmp_path / "cred")] if token else []
+    done = subprocess.run([sys.executable, str(HERE / "receiver.py"), "--port", "0", "--out", str(tmp_path),
+                           "--insecure", "--cred-file", str(tmp_path / "cred"), *extra],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2 and reason in done.stderr and "LISTENING" not in done.stderr
+    assert cred not in done.stderr
 
 
 def test_request_headers_are_reported_without_authorization(receiver):

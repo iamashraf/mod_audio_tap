@@ -77,7 +77,8 @@ typedef struct tap_s {
 	pthread_mutex_t mutex;
 
 	/* Set at start, read only afterwards. */
-	tap_options_t opt; /* secrets inside: wiped at free */
+	tap_options_t opt;			 /* secrets inside: wiped at free */
+	char cred[TAP_CRED_MAX + 1]; /* secret: the config cred, set only when it goes to this URL */
 	tap_url_t url;
 	char url_redacted[TAP_URL_MAX + 1];
 	char authority[300]; /* Host header: host[:port], brackets for IPv6 */

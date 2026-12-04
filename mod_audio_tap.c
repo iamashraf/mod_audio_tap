@@ -570,7 +570,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	tap_url_t url;
 	const char *s, *url_text;
 	tap_t *t = NULL;
-	int channels, rc;
+	int channels, rc, send_cred = 0;
 	switch_status_t status = SWITCH_STATUS_FALSE;
 	const char *withheld = NULL; /* logged only once the start can no longer be refused */
 
@@ -626,6 +626,18 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		(void)snprintf(err, errlen, "ws:// is refused: set allow-insecure to allow it");
 		goto refused;
 	}
+	/* the config cred, unless the start has its own bearer: only to default-url's origin, and only over TLS */
+	if (conf->cred[0] && !opt.bearer[0]) {
+		if (!conf->default_url[0]) {
+			withheld = "default-url is not set";
+		} else if (!tap_url_same_origin(url_text, conf->default_url)) {
+			withheld = "the URL's scheme, host or port is not default-url's";
+		} else if (!url.tls) {
+			withheld = "the URL is not wss://";
+		} else {
+			send_cred = 1;
+		}
+	}
 	channels = opt.mix == TAP_MIX_STEREO ? 2 : 1;
 	t = tap_alloc((size_t)conf->buffer_seconds * (1000 / TAP_FRAME_MS), opt.rate, channels);
 	if (!t) {
@@ -635,6 +647,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	/* the tap owns the options from here: its free wipes them */
 	t->opt = opt;
 	memset(&opt, 0, sizeof(opt));
+	if (send_cred) { (void)snprintf(t->cred, sizeof(t->cred), "%s", conf->cred); }
 	t->url = url;
 	tap_url_redact(url_text, t->url_redacted, sizeof(t->url_redacted));
 	t->tls = url.tls;
@@ -700,7 +713,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	atomic_fetch_add(&tap_globals.started, 1);
 	if (withheld) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-						  "audio_tap: config auth-bearer withheld: %s\n", withheld);
+						  "audio_tap: config %s withheld: %s\n", conf->cred[0] ? "cred" : "auth-bearer", withheld);
 	}
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), url.tls ? SWITCH_LOG_INFO : SWITCH_LOG_WARNING,
 					  "audio_tap %s started to %s%s\n", t->node.name, t->url_redacted,
@@ -872,6 +885,8 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 		MAP("ssl-cert-path", tls_client_cert),
 		MAP("ssl-key-path", tls_client_key),
 		MAP("auth-bearer", auth_bearer),
+		MAP("cred", cred),
+		MAP("auth-scheme", auth_scheme),
 		MAP("connect-timeout-ms", connect_timeout_ms),
 		MAP("ping-interval-s", ping_interval_s),
 		MAP("ping-timeout-s", ping_timeout_s),

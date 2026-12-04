@@ -42,6 +42,8 @@
 
 _Static_assert(TAP_HDR_LEN + 48000 / 50 * 2 * 2 <= SCRATCH - LWS_PRE, "the largest audio frame fits");
 _Static_assert(TAP_OPTIONS_MAX + 4 * TAP_TEXT_MAX + 1024 <= SCRATCH - LWS_PRE, "the largest start fits");
+_Static_assert(4 * ((TAP_CRED_MAX + 2) / 3) <= TAP_BEARER_MAX,
+			   "Basic and its base64 fit where Bearer and its token do");
 
 struct tap_vhost {
 	struct lws_vhost *vh;
@@ -577,6 +579,14 @@ static int append_headers(tap_t *t, struct lws *wsi, unsigned char **p, size_t l
 
 		rc = lws_add_http_header_by_name(wsi, (const unsigned char *)"authorization:", (const unsigned char *)auth, n,
 										 p, end);
+		explicit_bzero(auth, sizeof(auth));
+	} else if (t->cred[0]) {
+		int n = lws_b64_encode_string(t->cred, (int)strlen(t->cred), auth + 6, (int)sizeof(auth) - 6);
+
+		memcpy(auth, "Basic ", 6);
+		rc = n < 0 ? -1
+				   : lws_add_http_header_by_name(
+						 wsi, (const unsigned char *)"authorization:", (const unsigned char *)auth, n + 6, p, end);
 		explicit_bzero(auth, sizeof(auth));
 	}
 	for (i = 0; !rc && i < t->opt.header_count; i++) {
