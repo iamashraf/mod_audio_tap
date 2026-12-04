@@ -1539,12 +1539,14 @@ def test_ipv6_receiver(fs, ev, scheme):
 
 
 @pytest.mark.parametrize("cert,ca,why", [
-    ("v4-only", "ca.crt", "tls=hostname"),      # signed by the trusted CA, names 127.0.0.1 but not ::1
-    ("wrong-host", "ca.crt", "tls=hostname"),   # signed by the trusted CA, names another host
+    ("v4-only", "ca.crt", "X509_V_ERR = 64"),   # signed by the trusted CA, names 127.0.0.1 but not ::1
+    ("wrong-host", "ca.crt", "X509_V_ERR = 64"),  # signed by the trusted CA, names another host
     ("server", "wrong-ca.crt", "cert"),         # names ::1, but the configured CA did not sign it
+    ("bracket", "ca.crt", "X509_V_ERR = 64"),   # signed by the trusted CA for "[", the name lws checks
 ])
 def test_ipv6_wss_refused(fs, ev, cert, ca, why):
-    """wss:// to [::1] still refuses a certificate that does not name ::1, or that no trusted CA signed."""
+    """wss:// to [::1] still refuses a certificate that does not name ::1, or that no trusted CA signed. A name
+    mismatch reports X509_V_ERR 64, IP address mismatch."""
     assert configure(fs, ssl_cacert_file=PKI / ca) == "+OK"
     rx = Proc([sys.executable, "-B", str(RECEIVER), "--host", "::1", "--port", "0", "--out",
                str(OUT / f"ipv6-bad-{cert}"), "--cert", str(PKI / f"{cert}.crt"), "--key", str(PKI / f"{cert}.key")])
