@@ -20,20 +20,27 @@
     <!-- <param name="ssl-cert-path" value="/etc/audio_tap/client.crt"/> -->
     <!-- <param name="ssl-key-path" value="/etc/audio_tap/client.key"/> -->
 
-    <!-- Default bearer token. Keep it out of this file: set it from the environment with
-         <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in freeswitch.xml
-         (or vars.xml) and use value="$${audio_tap_token}".
+    <!-- Default bearer token. Keep it out of this file. Best: auth-bearer-file, a file that holds only the
+         token (one trailing newline is dropped), owned by the FreeSWITCH user and not accessible to other
+         users. It is read again at every audio_tap reload.
+         The other way, <X-PRE-PROCESS cmd="env-set" data="audio_tap_token=$AUDIO_TAP_TOKEN"/> in
+         freeswitch.xml with value="$${audio_tap_token}", exposes the token twice: as a global variable that
+         any event socket user can read with global_getvar, and in clear text in the preprocessed config
+         FreeSWITCH writes to its log directory, freeswitch.xml.fsxml.
          It is sent only to a start URL with default-url's scheme, host and port (the path may differ),
          and never when default-url is unset. Other URLs start without it and log a warning. With a ws://
          default-url the module does not load. Hosts
          compare as written, ignoring case: 127.0.0.1 and localhost are different hosts. -->
+    <!-- <param name="auth-bearer-file" value="/etc/audio_tap/bearer"/> -->
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
-    <!-- HTTP Basic instead of a bearer: user:password, from the environment as above. It follows the same
+    <!-- HTTP Basic instead of a bearer: user:password, in cred-file (best) or cred, as above. It follows the same
          origin rule, and neither loads with a ws:// default-url. Not with auth-bearer. A bearer in the start options or
          audio_tap_bearer replaces it. auth-scheme accepts only basic. -->
+    <!-- <param name="cred-file" value="/etc/audio_tap/cred"/> -->
     <!-- <param name="cred" value="$${audio_tap_cred}"/> -->
     <!-- <param name="auth-scheme" value="basic"/> -->
-    <!-- Prefer auth-bearer or cred to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
+    <!-- A param and its -file form cannot both be set, nor a bearer and a cred.
+         Prefer auth-bearer or cred to a bearer in the start options or the audio_tap_bearer variable. FreeSWITCH sends
          every api command with its arguments in an API event to all event socket listeners, logs dialplan
          application arguments, and puts channel variables in channel events and CDRs. -->
 

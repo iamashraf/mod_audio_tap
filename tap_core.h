@@ -45,6 +45,7 @@ typedef struct {
 	char allow_insecure[TAP_NUM_MAX], tls_verify[TAP_NUM_MAX];
 	char tls_ca_file[TAP_PATH_MAX + 2], tls_client_cert[TAP_PATH_MAX + 2], tls_client_key[TAP_PATH_MAX + 2];
 	char auth_bearer[TAP_BEARER_MAX + 2], cred[TAP_CRED_MAX + 2], auth_scheme[TAP_NUM_MAX];
+	char auth_bearer_file[TAP_PATH_MAX + 2], cred_file[TAP_PATH_MAX + 2]; /* read into the two above */
 	char connect_timeout_ms[TAP_NUM_MAX], ping_interval_s[TAP_NUM_MAX], ping_timeout_s[TAP_NUM_MAX];
 	char buffer_seconds[TAP_NUM_MAX], reconnect_min_ms[TAP_NUM_MAX], reconnect_max_ms[TAP_NUM_MAX];
 	char max_taps[TAP_NUM_MAX], max_message_bytes[TAP_NUM_MAX];
@@ -65,6 +66,11 @@ typedef struct {
 /* Empty values take their defaults. Any value out of range, any unknown word, and tls-verify other than
  * true fail with a reason that never quotes a value. 0 or -1. */
 int tap_conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, size_t errlen);
+
+/* Reads a secret file from fd into buf: the whole file, less one trailing newline, NUL terminated. Text that
+ * fills size - 1 bytes counts as too long, so buf can be a raw field and tap_conf_parse still sees a cut
+ * value. 0, or -1 with *why ("is too long", "is empty", ...) and buf wiped. Never quotes the content. */
+int tap_secret_read(int fd, char *buf, size_t size, const char **why);
 
 /* REFUSED: the server or its certificate said no, so a retry soon cannot succeed. */
 typedef enum { TAP_FAIL_NETWORK, TAP_FAIL_REFUSED } tap_fail_t;

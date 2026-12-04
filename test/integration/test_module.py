@@ -584,6 +584,70 @@ def test_bearer_never_over_ws(fs, ev):
     assert "not default-url's" in warned
 
 
+def secret_file(name, text, mode=0o600):
+    path = OUT / name
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def test_secret_files(fs, ev):
+    """auth-bearer-file and cred-file: the secret is read from the file, one trailing newline dropped, and
+    read again at reload. The token and cred never show in a reply, the log or an event."""
+    token_file = OUT / "token"
+    token_file.write_text(TOKEN)
+    rx = receiver("bearer-file", "--token-file", str(token_file))
+    bearer = secret_file("auth-bearer.secret", "old-" + TOKEN + "\n")
+    assert configure(fs, auth_bearer_file=bearer, default_url=wss(rx.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    assert "unauthorized" in json.loads(ev.wait("connect_failed", uuid)[0]["_body"])["reason"]
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    secret_file("auth-bearer.secret", TOKEN + "\n")
+    assert configure(fs, auth_bearer_file=bearer, default_url=wss(rx.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert [c["start"] is not None for c in clean(rx.stop())][-1:] == [True]
+    basic = cred_receiver("cred-file", *tls_receiver_args())
+    cred = secret_file("cred.secret", CRED + "\n")
+    assert configure(fs, cred_file=cred, default_url=wss(basic.port)) == "+OK"
+    uuid = call(fs)
+    assert start(fs, uuid, wss(basic.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert [c["start"] is not None for c in clean(basic.stop())] == [True]
+    assert_cred_hidden(ev)
+    assert TOKEN not in ev.log_text()
+
+
+@pytest.mark.parametrize("params,why", [
+    ({"auth_bearer_file": "loose"}, "auth-bearer-file must not be accessible to other users"),
+    ({"cred_file": "loose"}, "cred-file must not be accessible to other users"),
+    ({"auth_bearer_file": "/it/out/none.secret"}, "auth-bearer-file cannot be read"),
+    ({"cred_file": "empty"}, "cred-file is empty"),
+    ({"auth_bearer_file": "good", "auth_bearer": TOKEN}, "auth-bearer and auth-bearer-file cannot both be set"),
+    ({"cred_file": "cred", "cred": CRED}, "cred and cred-file cannot both be set"),
+    ({"auth_bearer_file": "good", "cred_file": "cred"}, "cred and auth-bearer cannot both be set"),
+    ({"auth_bearer_file": "good", "default_url": "ws://127.0.0.1:1/tap"}, "ws://"),
+    ({"auth_bearer_file": "spaced"}, "auth-bearer has a character a header cannot carry"),
+])
+def test_secret_file_refused(fs, params, why):
+    """A bad secret file fails reload with a reason that names the param and never the secret."""
+    files = {"loose": ("x" + TOKEN, 0o644), "empty": ("\n", 0o600), "good": (TOKEN, 0o600),
+             "cred": (CRED, 0o600), "spaced": ("a " + TOKEN, 0o600)}
+    for key, value in params.items():
+        if key.endswith("_file") and value in files:
+            params[key] = secret_file(f"{value}.secret", *files[value])
+    reply = configure(fs, **{"default_url": "wss://localhost:1/tap", "allow_insecure": "true", **params})
+    assert reply.startswith("-ERR") and why in reply, reply
+    assert not [s for s in (*CRED_FORMS, TOKEN) if s in reply]
+
+
 def test_own_bearer_replaces_cred(fs, ev):
     """A per-start bearer or audio_tap_bearer replaces the config cred for that tap, with no warning."""
     own = "own-" + TOKEN

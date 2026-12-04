@@ -20,6 +20,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define SET(raw, field, value) (void)snprintf((raw).field, sizeof((raw).field), "%s", value)
 
@@ -291,8 +292,41 @@ static void test_rate(void)
 	assert(tap_rate_allow(&r, 2000, 20));
 }
 
+/* Writes data into a pipe and reads it back as a secret file would be read. */
+static int secret(const char *data, size_t n, char *buf, size_t size, const char **why)
+{
+	int fds[2], rc;
+
+	assert(pipe(fds) == 0);
+	assert(write(fds[1], data, n) == (ssize_t)n);
+	close(fds[1]);
+	rc = tap_secret_read(fds[0], buf, size, why);
+	close(fds[0]);
+	return rc;
+}
+
+static void test_secret_read(void)
+{
+	char buf[8];
+	const char *why;
+
+	assert(secret("tok\n", 4, buf, sizeof(buf), &why) == 0 && !strcmp(buf, "tok") && !why);
+	assert(secret("tok", 3, buf, sizeof(buf), &why) == 0 && !strcmp(buf, "tok"));
+	/* only one newline goes: the second stays, and the config check then refuses it */
+	assert(secret("tok\n\n", 5, buf, sizeof(buf), &why) == 0 && !strcmp(buf, "tok\n"));
+	/* the longest that fits leaves the last byte of buf unused, newline or not */
+	assert(secret("123456\n", 7, buf, sizeof(buf), &why) == 0 && !strcmp(buf, "123456"));
+	assert(secret("1234567", 7, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is too long") && !buf[0]);
+	assert(secret("12345678", 8, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is too long") && !buf[0]);
+	assert(secret("1234567\n\n", 9, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is too long"));
+	assert(secret("to\0k", 4, buf, sizeof(buf), &why) == -1 && strstr(why, "NUL") && !buf[0]);
+	assert(secret("", 0, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is empty"));
+	assert(secret("\n", 1, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is empty"));
+}
+
 int main(void)
 {
+	test_secret_read();
 	test_rate();
 	test_conf_defaults();
 	test_conf_values();

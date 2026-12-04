@@ -23,6 +23,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MINUTE_MS 60000
 
@@ -167,6 +168,36 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 	}
 	if (out->reconnect_min_ms > out->reconnect_max_ms) {
 		return fail(err, errlen, "reconnect-min-ms must not be above reconnect-max-ms");
+	}
+	return 0;
+}
+
+int tap_secret_read(int fd, char *buf, size_t size, const char **why)
+{
+	size_t n = 0;
+	ssize_t got = 1;
+	char extra;
+
+	*why = NULL;
+	while (n + 1 < size && (got = read(fd, buf + n, size - 1 - n)) > 0) { n += (size_t)got; }
+	if (got < 0) {
+		*why = "cannot be read";
+	} else if (n + 1 == size && read(fd, &extra, 1) != 0) {
+		*why = "is too long";
+	} else {
+		if (n && buf[n - 1] == '\n') { n--; }
+		buf[n] = '\0';
+		if (memchr(buf, '\0', n)) {
+			*why = "holds a NUL byte";
+		} else if (!n) {
+			*why = "is empty";
+		} else if (n + 1 == size) {
+			*why = "is too long";
+		}
+	}
+	if (*why) {
+		explicit_bzero(buf, size);
+		return -1;
 	}
 	return 0;
 }

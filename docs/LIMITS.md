@@ -54,6 +54,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code, Test |
 | An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
+| `auth-bearer-file` and `cred-file` keep the secret out of the config and away from the event socket. Anyone who can act as the FreeSWITCH user can still read the file. Anyone who can edit the config and reload can point it at another file. | Protect the FreeSWITCH user and the config. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
 | The config `auth-bearer` and `cred` match hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
 

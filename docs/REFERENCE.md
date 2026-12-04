@@ -56,6 +56,8 @@ Every parameter in `audio_tap.conf.xml` is optional.
 | `ssl-key-path` | none | Unencrypted PEM. Must grant no permissions to other users. |
 | `auth-bearer` | none | Printable ASCII, no spaces, up to 4096. Not with a `ws://` `default-url`. |
 | `cred` | none | `user:password` for HTTP Basic. The user is the text before the first `:` and must not be empty. Printable ASCII, spaces allowed, up to 1024. Not with `auth-bearer`, or with a `ws://` `default-url`. |
+| `auth-bearer-file` | none | A file holding the `auth-bearer` value. One trailing newline is dropped. Must grant no permissions to other users. Read again at reload. Not with `auth-bearer`. |
+| `cred-file` | none | A file holding the `cred` value, as `auth-bearer-file`. Not with `cred`. |
 | `auth-scheme` | `basic` | Only `basic` is accepted, in any case. |
 | `connect-timeout-ms` | 3000 | 100 to 60000 |
 | `ping-interval-s` | 15 | 1 to 3600 |

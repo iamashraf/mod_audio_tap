@@ -861,6 +861,32 @@ static switch_status_t check_file(const char *path, const char *param, int secre
 	return SWITCH_STATUS_SUCCESS;
 }
 
+/* A secret from its file param into the inline param's buffer, read from the descriptor that was checked
+ * like the client key. Errors name the params, never the content. */
+static switch_status_t read_secret(const char *path, const char *param, const char *twin, char *buf, size_t size,
+								   char *err, size_t errlen)
+{
+	const char *why = NULL;
+	int fd;
+
+	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
+	if (buf[0]) {
+		(void)snprintf(err, errlen, "%s and %s cannot both be set", twin, param);
+		return SWITCH_STATUS_FALSE;
+	}
+	if (strlen(path) > TAP_PATH_MAX) {
+		why = "path is too long";
+	} else if ((fd = tap_open_checked(path, 1, &why)) >= 0) {
+		(void)tap_secret_read(fd, buf, size, &why);
+		close(fd);
+	}
+	if (why) {
+		(void)snprintf(err, errlen, "%s %s", param, why);
+		return SWITCH_STATUS_FALSE;
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
 /* Reads audio_tap.conf through switch_xml_config into fixed buffers, then validates it all here:
  * switch_xml_config replaces a bad value with the default and carries on (src/switch_xml_config.c
  * switch_xml_config_parse_event), and an unknown name would go unnoticed. */
@@ -882,6 +908,8 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 		MAP("ssl-key-path", tls_client_key),
 		MAP("auth-bearer", auth_bearer),
 		MAP("cred", cred),
+		MAP("auth-bearer-file", auth_bearer_file),
+		MAP("cred-file", cred_file),
 		MAP("auth-scheme", auth_scheme),
 		MAP("connect-timeout-ms", connect_timeout_ms),
 		MAP("ping-interval-s", ping_interval_s),
@@ -940,7 +968,12 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 		(void)snprintf(err, errlen, "cannot read %s", CONF_FILE);
 		goto done;
 	}
-	if (tap_conf_parse(raw, out, err, errlen)) { goto done; }
+	if (read_secret(raw->auth_bearer_file, "auth-bearer-file", "auth-bearer", raw->auth_bearer,
+					sizeof(raw->auth_bearer), err, errlen) ||
+		read_secret(raw->cred_file, "cred-file", "cred", raw->cred, sizeof(raw->cred), err, errlen) ||
+		tap_conf_parse(raw, out, err, errlen)) {
+		goto done;
+	}
 	if (out->default_url[0]) {
 		tap_url_t url;
 

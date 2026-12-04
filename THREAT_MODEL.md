@@ -5,7 +5,7 @@ What mod_audio_tap protects, from whom, and what it leaves to you. It covers onl
 ## Assets
 
 - Call audio and DTMF digits, which can hold card numbers and other personal data.
-- Bearer tokens, the `cred` password, handshake header values and the mTLS client key.
+- Bearer tokens, the `cred` password, handshake header values and the mTLS client key, and the files that hold them.
 - Call metadata: caller and callee numbers, SIP Call-ID, `metadata` from the start options.
 - The media thread: a stall there degrades the call itself.
 
@@ -79,4 +79,4 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 - Restrict event socket access. Anyone with it can start taps and read their arguments.
 - Set `ssl-cacert-file` to your own CA, so only your receivers are trusted.
 - Leave `allow-insecure` off.
-- Put the token in `auth-bearer`, or the password in `cred`, with a `wss://` `default-url`, set from the environment.
+- Put the token in `auth-bearer-file`, or the password in `cred-file`, with a `wss://` `default-url`. Set from the environment instead, a secret is readable with `global_getvar` and lands in `freeswitch.xml.fsxml` in the log directory.
