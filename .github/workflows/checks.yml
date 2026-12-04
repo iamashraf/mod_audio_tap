@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cache/base.tar
-          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/container.mk') }}
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk') }}
       - name: FreeSWITCH base image
         run: make base-cached
       # Saved here, not at job end, so a later test failure does not throw the build away.
@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cache/base.tar
-          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/container.mk') }}
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk') }}
       - name: Lint
         run: make lint
       - name: Integration tests
