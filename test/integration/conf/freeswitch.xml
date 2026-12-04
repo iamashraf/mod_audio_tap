@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
-<!-- FreeSWITCH config for the integration test. No SIP: calls are loopback pairs. The event socket
-     listens on loopback inside a container with no network, with a password generated per run. -->
+<!-- FreeSWITCH config for the integration test. Most calls are loopback pairs; the SIP tests load
+     mod_sofia themselves (sofia.conf.xml), on loopback. The event socket listens on loopback inside a
+     container with no network, with a password generated per run. -->
 <document type="freeswitch/xml">
   <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /it/esl.pw"/>
   <!-- test_cred_from_environment: IT_CRED comes from the container environment (mk/module.mk) -->
@@ -58,6 +59,20 @@
         <condition field="destination_number" expression="^tone1000$">
           <action application="answer"/>
           <action application="playback" data="/it/out/tone1000.wav"/>
+        </condition>
+      </extension>
+      <!-- SIP calls (sofia.conf.xml): the callee answers and plays the 1 kHz tone file, while the caller
+           sends 440 Hz. ring-* is never answered. -->
+      <extension name="sip">
+        <condition field="destination_number" expression="^sip-">
+          <action application="answer"/>
+          <action application="playback" data="/it/out/tone1000.wav"/>
+        </condition>
+      </extension>
+      <extension name="ring">
+        <condition field="destination_number" expression="^ring-">
+          <action application="ring_ready"/>
+          <action application="park"/>
         </condition>
       </extension>
       <!-- A leg that taps itself from the dialplan: the far end of tap_<port>. -->

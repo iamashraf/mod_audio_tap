@@ -901,7 +901,8 @@ def test_pause_resume_dtmf_hold(fs, ev):
     time.sleep(0.5)
     # Hold twice: the event is sent once. Unhold cannot be driven here: a loopback leg never reaches the
     # HELD call state, so uuid_hold off refuses ("Call is not on hold"), and sendevent with a Unique-ID
-    # goes to the session's queue, not to event handlers (mod_event_socket.c, sendevent).
+    # goes to the session's queue, not to event handlers (mod_event_socket.c, sendevent). test_sip_hold_unhold
+    # covers unhold over SIP.
     fs.api(f"uuid_hold {uuid}")
     time.sleep(0.5)
     fs.api(f"uuid_hold {uuid}")
@@ -917,6 +918,70 @@ def test_pause_resume_dtmf_hold(fs, ev):
     assert "dtmf" in events, events
     dtmf = [e for e in conn["events"] if e["event"] == "dtmf"]
     assert [e["digit"] for e in dtmf] == ["7"]
+
+
+# --- SIP through mod_sofia -------------------------------------------------------------------------
+
+CALLER_TONE = OUT / "tone440.wav"
+
+
+@pytest.fixture(scope="session")
+def sofia(fs):
+    """mod_sofia with the two loopback profiles of sofia.conf.xml, loaded once for the SIP tests."""
+    write_tone(CALLER_TONE, 440, 120)
+    if fs.api("module_exists mod_sofia") != "true":
+        assert fs.api("load mod_sofia").startswith("+OK")
+    def running():
+        lines = fs.api("sofia status").splitlines()
+        return all(any(p in line and "RUNNING" in line for line in lines) for p in ("caller", "callee"))
+    wait_for(running, 30, what=f"sofia profiles: {fs.api('sofia status')}")
+    return fs
+
+
+def callee_leg(fs, dest):
+    def find():
+        reply = fs.api("show channels as json")
+        rows = json.loads(reply).get("rows", []) if reply.startswith("{") else []
+        return next((r["uuid"] for r in rows if r.get("dest") == dest and r.get("direction") == "inbound"), None)
+    return wait_for(find, what=f"the callee leg of {dest}")
+
+
+def sip_call(fs, kind="sip", codec="PCMU"):
+    """A SIP call from the caller profile to the callee profile, over loopback. Returns the caller and callee
+    uuids. As in call(), the callee leg reads 440 Hz (caller, left) and plays 1 kHz (agent, right). A ring-*
+    call is never answered, so it is placed in the background."""
+    a = str(uuidlib.uuid4())
+    dest = f"{kind}-{a[:8]}"
+    cmd = (f"originate {{origination_uuid={a},origination_caller_id_number=1001,absolute_codec_string={codec}}}"
+           f"sofia/caller/{dest}@127.0.0.1:5080 &playback({CALLER_TONE})")
+    reply = fs.api(("bgapi " if kind == "ring" else "") + cmd)
+    assert reply.startswith("+OK"), reply
+    return a, callee_leg(fs, dest)
+
+
+def test_sip_hold_unhold(sofia, ev):
+    """The caller puts a SIP call on hold and takes it off (re-INVITE sendonly, then sendrecv). The tapped
+    callee leg sends hold, then unhold, once each, and audio flows after the unhold."""
+    rx = receiver("sip-hold")
+    a, b = sip_call(sofia)
+    assert start(sofia, b, wss(rx.port)) == "+OK"
+    ev.wait("connect", b)
+    time.sleep(1)
+    assert sofia.api(f"uuid_hold {a}").startswith("+OK")
+    time.sleep(1.5)
+    assert sofia.api(f"uuid_hold off {a}").startswith("+OK")
+    time.sleep(3)
+    hangup(sofia, a)
+    ev.wait("stopped", b)
+    conn, = clean(rx.stop())
+    held = [e for e in conn["events"] if e["event"] in ("hold", "unhold")]
+    assert [e["event"] for e in held] == ["hold", "unhold"], conn["events"]
+    # Seen here: FreeSWITCH gives the bug no audio while the call is held, so the held time is missing from
+    # the stream and hold and unhold carry the same ts_ms (docs/LIMITS.md).
+    assert held[0]["ts_ms"] <= held[1]["ts_ms"]
+    rate, (left, _) = channels(conn["wav"])
+    tail = left[-2 * rate:]  # the last two seconds, after the unhold
+    assert abs(peak(tail, rate) - 440) <= 10
 
 
 def test_pause_survives_reconnect(fs, ev):

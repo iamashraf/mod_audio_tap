@@ -1,0 +1,35 @@
+<!-- SIP for the integration test: two profiles on loopback. "caller" places calls, "callee" takes them
+     into the it context. mod_sofia is not in modules.conf: the SIP tests load it (test_module.py). -->
+<configuration name="sofia.conf" description="SIP for the integration test">
+  <global_settings>
+    <param name="log-level" value="0"/>
+  </global_settings>
+  <profiles>
+    <profile name="caller">
+      <settings>
+        <param name="context" value="it"/>
+        <param name="dialplan" value="XML"/>
+        <param name="sip-ip" value="127.0.0.1"/>
+        <param name="rtp-ip" value="127.0.0.1"/>
+        <param name="sip-port" value="5070"/>
+        <param name="auth-calls" value="false"/>
+        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="rtp-timer-name" value="soft"/>
+      </settings>
+    </profile>
+    <profile name="callee">
+      <settings>
+        <param name="context" value="it"/>
+        <param name="dialplan" value="XML"/>
+        <param name="sip-ip" value="127.0.0.1"/>
+        <param name="rtp-ip" value="127.0.0.1"/>
+        <param name="sip-port" value="5080"/>
+        <param name="auth-calls" value="false"/>
+        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="rtp-timer-name" value="soft"/>
+      </settings>
+    </profile>
+  </profiles>
+</configuration>
