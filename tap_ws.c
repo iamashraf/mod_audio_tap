@@ -265,6 +265,7 @@ static FILE *open_pem(const char *path, int secret, const char **why)
 	int fd = tap_open_checked(path, secret, why);
 	FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
 
+	ERR_clear_error();
 	if (!f && fd >= 0) {
 		close(fd);
 		*why = "cannot be read";
@@ -272,6 +273,26 @@ static FILE *open_pem(const char *path, int secret, const char **why)
 	/* Unbuffered, so stdio keeps no copy of the key. */
 	if (f) { setvbuf(f, NULL, _IONBF, 0); }
 	return f;
+}
+
+/* Only "no start line" ends a file cleanly, as in OpenSSL's file loaders. Else the error stays for file_error. */
+static int pem_ended(const char **why)
+{
+	unsigned long e = ERR_peek_last_error();
+
+	if (ERR_GET_LIB(e) == ERR_LIB_PEM && ERR_GET_REASON(e) == PEM_R_NO_START_LINE) {
+		ERR_clear_error();
+		return 1;
+	}
+	*why = "has a damaged certificate";
+	return 0;
+}
+
+static void file_error(char *buf, size_t len, const char *param, const char *why)
+{
+	const char *ssl = ERR_reason_error_string(ERR_peek_last_error());
+
+	(void)snprintf(buf, len, "%s %s%s%s", param, why, ssl ? ": " : "", ssl ? ssl : "");
 }
 
 /* ssl-cacert-file: every certificate in it becomes a trust anchor, as SSL_CTX_load_verify_locations does. */
@@ -288,7 +309,7 @@ static int use_ca(const SSL_CTX *ctx, const char *path, const char **why)
 		X509_free(x);
 	}
 	fclose(f);
-	ERR_clear_error(); /* the end of the file reads as an error */
+	if (!pem_ended(why)) { return 0; }
 	if (!n) { *why = "holds no certificate"; }
 	return n > 0;
 }
@@ -309,7 +330,7 @@ static int use_chain(SSL_CTX *ctx, const char *path, const char **why)
 		if (!ok) { X509_free(x); }
 	}
 	fclose(f);
-	ERR_clear_error();
+	if (ok && !pem_ended(why)) { return 0; }
 	if (!ok) { *why = "holds no usable certificate"; }
 	return ok;
 }
@@ -346,10 +367,10 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 		why = "cannot set the TLS 1.2 cipher suites";
 	} else if (c->tls_ca_file[0] ? !use_ca(ctx, c->tls_ca_file, &file_why) : !SSL_CTX_set_default_verify_paths(ctx)) {
 		/* A configured CA is the only trust anchor. */
-		(void)snprintf(file_err, sizeof(file_err), "ssl-cacert-file %s", file_why ? file_why : "cannot be loaded");
+		file_error(file_err, sizeof(file_err), "ssl-cacert-file", file_why ? file_why : "cannot be loaded");
 		why = file_err;
 	} else if (c->tls_client_cert[0] && !use_chain(ctx, c->tls_client_cert, &file_why)) {
-		(void)snprintf(file_err, sizeof(file_err), "ssl-cert-path %s", file_why);
+		file_error(file_err, sizeof(file_err), "ssl-cert-path", file_why);
 		why = file_err;
 	} else if (c->tls_client_cert[0] && !use_key(ctx, c->tls_client_key, &file_why)) {
 		(void)snprintf(file_err, sizeof(file_err), "ssl-key-path %s", file_why);

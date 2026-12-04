@@ -702,6 +702,20 @@ def test_secret_file_refused(fs, params, why):
     assert not [s for s in (*CRED_FORMS, TOKEN) if s in reply]
 
 
+@pytest.mark.parametrize("params,good", [({"ssl_cacert_file": None}, "ca.crt"),
+                                         ({"ssl_cert_path": None, "ssl_key_path": PKI / "client.key"}, "client.crt")])
+def test_damaged_certificate_refused(fs, params, good):
+    """A damaged certificate after a good one fails reload, as OpenSSL's own file loaders do, with OpenSSL's
+    reason and nothing of the file."""
+    params, param = dict(params), next(iter(params))
+    params[param] = secret_file(f"damaged-{good}", (PKI / good).read_text() +
+                                "-----BEGIN CERTIFICATE-----\nMIIBdamaged!!\n-----END CERTIFICATE-----\n", 0o644)
+    reply = configure(fs, **params)
+    name = param.replace("_", "-")
+    assert reply.startswith("-ERR") and f"{name} has a damaged certificate: bad base64 decode" in reply, reply
+    assert "MIIB" not in reply
+
+
 @pytest.mark.parametrize("params,param", [
     ({"ssl_cacert_file": "FIFO"}, "ssl-cacert-file"),
     ({"ssl_cert_path": "FIFO", "ssl_key_path": PKI / "client.key"}, "ssl-cert-path"),
