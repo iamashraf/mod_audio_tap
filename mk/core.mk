@@ -5,8 +5,10 @@
 
 FUZZ_TIME ?= 600
 CORE_IMAGE := localhost/audio-tap-tools
+# The tools image's own user cannot write to build/ on Linux: run as the caller.
+HOST_USER = $(shell id -u):$(shell id -g)
 CORE_RUN = mkdir -p build && podman run --rm --network none --read-only --tmpfs /tmp:exec \
-	--cap-drop all --security-opt no-new-privileges --userns keep-id \
+	--cap-drop all --security-opt no-new-privileges --userns keep-id --user $(HOST_USER) \
 	-v $(CURDIR):/src:ro -v $(CURDIR)/build:/src/build $(CORE_IMAGE) make -f mk/core.mk
 
 # The default gnu dialect is needed: strict -std=c11 would hide explicit_bzero.
@@ -107,7 +109,7 @@ GCC_FLAGS := -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=3 -Wformat -Wforma
 # Rewrites the sources, so unlike the checks it mounts them writable.
 format: core-image
 	podman run --rm --network none --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges \
-		--userns keep-id -v $(CURDIR):/src $(CORE_IMAGE) clang-format -i --style=file $(LINT_FILES)
+		--userns keep-id --user $(HOST_USER) -v $(CURDIR):/src $(CORE_IMAGE) clang-format -i --style=file $(LINT_FILES)
 
 lint-in:
 	clang-format --dry-run --Werror --style=file $(LINT_FILES)
