@@ -701,6 +701,40 @@ def test_secret_file_refused(fs, params, why):
     assert not [s for s in (*CRED_FORMS, TOKEN) if s in reply]
 
 
+@pytest.mark.parametrize("params,param", [
+    ({"ssl_cacert_file": "FIFO"}, "ssl-cacert-file"),
+    ({"ssl_cert_path": "FIFO", "ssl_key_path": PKI / "client.key"}, "ssl-cert-path"),
+    ({"ssl_cert_path": PKI / "client.crt", "ssl_key_path": "FIFO"}, "ssl-key-path"),
+    ({"auth_bearer_file": "FIFO", "default_url": "wss://localhost:1/tap"}, "auth-bearer-file"),
+    ({"cred_file": "FIFO", "default_url": "wss://localhost:1/tap"}, "cred-file"),
+])
+def test_fifo_file_refused_at_once(fs, params, param):
+    """A FIFO named as a file param: opening it for reading would wait for a writer and hang the reload. It is
+    refused at once as not a file."""
+    fifo = OUT / f"fifo-{param}"
+    if fifo.exists():
+        fifo.unlink()
+    os.mkfifo(fifo, 0o600)
+    params = {k: (fifo if v == "FIFO" else v) for k, v in params.items()}
+    values = dict(BASE)
+    values.update({k.replace("_", "-"): str(v) for k, v in params.items()})
+    CONF.write_text('<configuration name="audio_tap.conf" description="Audio Tap">\n  <settings>\n'
+                    + "\n".join(f'    <param name="{k}" value="{v}"/>' for k, v in values.items())
+                    + "\n  </settings>\n</configuration>\n")
+    assert fs.api("reloadxml").startswith("+OK")
+    try:
+        began = time.monotonic()
+        reply = fs.api("audio_tap reload", timeout=10)
+        assert reply == f"-ERR {param} is not a file", reply
+        assert time.monotonic() - began < 2
+    finally:
+        # a reader stuck in open() is let go, so a failed run does not leave FreeSWITCH hanging
+        try:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+
 def test_own_bearer_replaces_cred(fs, ev):
     """A per-start bearer or audio_tap_bearer replaces the config cred for that tap, with no warning."""
     own = "own-" + TOKEN

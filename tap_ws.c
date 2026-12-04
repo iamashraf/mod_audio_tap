@@ -277,7 +277,8 @@ static int no_passphrase(char *buf, int size, int rwflag, void *u) { return 0; }
 int tap_open_checked(const char *path, int secret, const char **why)
 {
 	struct stat st;
-	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+	/* O_NONBLOCK: opening a FIFO for reading would otherwise wait for a writer. A regular file reads as usual. */
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
 
 	*why = NULL;
 	if (fd < 0) {
@@ -294,22 +295,72 @@ int tap_open_checked(const char *path, int secret, const char **why)
 	return fd;
 }
 
-/* The client key, read from the descriptor whose type and mode were checked: never a second open. */
+/* Every TLS file is read from the descriptor that was checked: OpenSSL never opens a path of ours itself, so a
+ * file swapped in after the check, or a FIFO, is never read. */
+static FILE *open_pem(const char *path, int secret, const char **why)
+{
+	int fd = tap_open_checked(path, secret, why);
+	FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+
+	if (!f && fd >= 0) {
+		close(fd);
+		*why = "cannot be read";
+	}
+	return f;
+}
+
+/* ssl-cacert-file: every certificate in it becomes a trust anchor, as SSL_CTX_load_verify_locations does. */
+static int use_ca(SSL_CTX *ctx, const char *path, const char **why)
+{
+	X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+	FILE *f = open_pem(path, 0, why);
+	X509 *x;
+	int n = 0;
+
+	if (!f) { return 0; }
+	while ((x = PEM_read_X509_AUX(f, NULL, no_passphrase, NULL))) {
+		n += X509_STORE_add_cert(store, x) == 1;
+		X509_free(x);
+	}
+	fclose(f);
+	ERR_clear_error(); /* the end of the file reads as an error */
+	if (!n) { *why = "holds no certificate"; }
+	return n > 0;
+}
+
+/* ssl-cert-path: the leaf, then its chain, as SSL_CTX_use_certificate_chain_file does. */
+static int use_chain(SSL_CTX *ctx, const char *path, const char **why)
+{
+	FILE *f = open_pem(path, 0, why);
+	X509 *x;
+	int ok;
+
+	if (!f) { return 0; }
+	x = PEM_read_X509_AUX(f, NULL, no_passphrase, NULL);
+	ok = x && SSL_CTX_use_certificate(ctx, x) == 1 && SSL_CTX_clear_chain_certs(ctx) == 1;
+	X509_free(x);
+	while (ok && (x = PEM_read_X509(f, NULL, no_passphrase, NULL))) {
+		ok = SSL_CTX_add0_chain_cert(ctx, x) == 1;
+		if (!ok) { X509_free(x); }
+	}
+	fclose(f);
+	ERR_clear_error();
+	if (!ok) { *why = "holds no usable certificate"; }
+	return ok;
+}
+
+/* The client key, from the checked descriptor. */
 static int use_key(SSL_CTX *ctx, const char *path, const char **why)
 {
-	int fd = tap_open_checked(path, 1, why);
-	FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+	FILE *f = open_pem(path, 1, why);
 	EVP_PKEY *key;
 	int ok;
 
-	if (!f) {
-		if (fd >= 0) { close(fd); }
-		if (!*why) { *why = "cannot be read"; }
-		return 0;
-	}
+	if (!f) { return 0; }
 	key = PEM_read_PrivateKey(f, NULL, no_passphrase, NULL);
 	fclose(f);
 	ok = key && SSL_CTX_use_PrivateKey(ctx, key) == 1;
+	if (!ok) { *why = "cannot be loaded"; }
 	EVP_PKEY_free(key);
 	return ok;
 }
@@ -317,8 +368,8 @@ static int use_key(SSL_CTX *ctx, const char *path, const char **why)
 static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 {
 	SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-	const char *why = NULL, *key_why = NULL;
-	char key_err[96];
+	const char *why = NULL, *file_why = NULL;
+	char file_err[96] = "";
 
 	if (ctx) { SSL_CTX_set_default_passwd_cb(ctx, no_passphrase); }
 	if (!ctx) {
@@ -328,15 +379,16 @@ static SSL_CTX *tls_new(const tap_conf_t *c, char *err, size_t errlen)
 	} else if (!SSL_CTX_set_cipher_list(ctx, TLS12_CIPHERS)) {
 		/* TLS 1.2 only: TLS 1.3 suites are set apart (SSL_CTX_set_ciphersuites) and keep OpenSSL's defaults */
 		why = "cannot set the TLS 1.2 cipher suites";
-	} else if (c->tls_ca_file[0] ? !SSL_CTX_load_verify_locations(ctx, c->tls_ca_file, NULL)
-								 : !SSL_CTX_set_default_verify_paths(ctx)) {
+	} else if (c->tls_ca_file[0] ? !use_ca(ctx, c->tls_ca_file, &file_why) : !SSL_CTX_set_default_verify_paths(ctx)) {
 		/* a configured CA is the only trust anchor; otherwise the system store */
-		why = "cannot load ssl-cacert-file";
-	} else if (c->tls_client_cert[0] && SSL_CTX_use_certificate_chain_file(ctx, c->tls_client_cert) != 1) {
-		why = "cannot load ssl-cert-path";
-	} else if (c->tls_client_cert[0] && !use_key(ctx, c->tls_client_key, &key_why)) {
-		(void)snprintf(key_err, sizeof(key_err), "ssl-key-path %s", key_why ? key_why : "cannot be loaded");
-		why = key_err;
+		(void)snprintf(file_err, sizeof(file_err), "ssl-cacert-file %s", file_why ? file_why : "cannot be loaded");
+		why = file_err;
+	} else if (c->tls_client_cert[0] && !use_chain(ctx, c->tls_client_cert, &file_why)) {
+		(void)snprintf(file_err, sizeof(file_err), "ssl-cert-path %s", file_why);
+		why = file_err;
+	} else if (c->tls_client_cert[0] && !use_key(ctx, c->tls_client_key, &file_why)) {
+		(void)snprintf(file_err, sizeof(file_err), "ssl-key-path %s", file_why);
+		why = file_err;
 	} else if (c->tls_client_cert[0] && SSL_CTX_check_private_key(ctx) != 1) {
 		why = "ssl-cert-path and ssl-key-path do not match";
 	}

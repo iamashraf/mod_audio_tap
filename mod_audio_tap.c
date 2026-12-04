@@ -886,7 +886,7 @@ static switch_status_t check_file(const char *path, const char *param, int secre
 	int fd;
 
 	if (!path[0]) { return SWITCH_STATUS_SUCCESS; }
-	/* An early answer at load and reload. The key is checked again on the descriptor it is read from
+	/* An early answer at load and reload. Each file is checked again on the descriptor it is read from
 	 * (tap_ws.c tls_new), so a file swapped in between is refused or not used. */
 	fd = tap_open_checked(path, secret, &why);
 	if (fd >= 0) { close(fd); }
