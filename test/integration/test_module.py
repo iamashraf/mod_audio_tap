@@ -938,11 +938,19 @@ def sofia(fs):
     return fs
 
 
+def channel_rows(fs):
+    reply = fs.api("show channels as json")
+    return json.loads(reply).get("rows", []) if reply.startswith("{") else []
+
+
+def callstate(fs, uuid):
+    return next((r["callstate"] for r in channel_rows(fs) if r["uuid"] == uuid), None)
+
+
 def callee_leg(fs, dest):
     def find():
-        reply = fs.api("show channels as json")
-        rows = json.loads(reply).get("rows", []) if reply.startswith("{") else []
-        return next((r["uuid"] for r in rows if r.get("dest") == dest and r.get("direction") == "inbound"), None)
+        return next((r["uuid"] for r in channel_rows(fs) if r.get("dest") == dest and r.get("direction") == "inbound"),
+                    None)
     return wait_for(find, what=f"the callee leg of {dest}")
 
 
@@ -1011,6 +1019,29 @@ def test_sip_codec_and_ptime_change(sofia, ev):
     rate, (left, right) = channels(conn["wav"])
     tail = slice(-2 * rate, None)  # on L16 at 16 kHz
     assert abs(peak(left[tail], rate) - 440) <= 10 and abs(peak(right[tail], rate) - 1000) <= 10
+
+
+def test_sip_start_before_answer(sofia, ev):
+    """A start on a SIP leg that is still ringing: FreeSWITCH pre-answers it to attach the bug (183 with
+    SDP, early media), and never answers it. The tap connects at once, and streams the call once answered."""
+    rx = receiver("sip-ring")
+    a, b = sip_call(sofia, kind="ring")
+    wait_for(lambda: callstate(sofia, b) == "RINGING", what="the callee ringing")
+    assert start(sofia, b, wss(rx.port)) == "+OK"
+    ev.wait("connect", b)
+    # pre-answered, not answered (src/switch_core_media_bug.c switch_core_media_bug_add)
+    wait_for(lambda: callstate(sofia, b) == "EARLY", what="the callee pre-answered")
+    time.sleep(1)
+    assert sofia.api(f"uuid_answer {b}").startswith("+OK")
+    wait_for(lambda: callstate(sofia, b) == "ACTIVE", what="the callee answered")
+    time.sleep(3)
+    assert status(sofia, b)["state"] == "connected"
+    hangup(sofia, a)
+    ev.wait("stopped", b)
+    conn, = clean(rx.stop())
+    assert conn["start"]["call_uuid"] == b and conn["holes"] == 0
+    rate, (left, _) = channels(conn["wav"])
+    assert abs(peak(left[-2 * rate:], rate) - 440) <= 10  # the caller's playback starts at answer
 
 
 def test_pause_survives_reconnect(fs, ev):

@@ -35,7 +35,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Stop sends at most 1 s of queued audio, within 2 s. | The rest counts as `frames_dropped`. | Code, Test |
 | Packets too large for the tap's buffer, or a stereo codec in a mono mix, are dropped. | Counted in `format_errors`. | Code |
 | While the far end holds a SIP call, FreeSWITCH gives the tap no audio. | The stream skips the held time and `ts_ms` stops. Hold and unhold can carry the same `ts_ms`. | Test |
-| A start on a channel that is not answered yet pre-answers it. FreeSWITCH does this when it adds a media bug. | Start taps after answer. | Code |
+| A start on a channel that is not answered yet pre-answers it. FreeSWITCH does this when it adds a media bug. | Start taps after answer. | Code, Test |
 
 ## Events and pause
 
