@@ -241,19 +241,25 @@ def test_version_and_usage(fs):
 
 
 def test_tone_call(fs, ev):
-    """30 s over wss with the test CA: length within 100 ms, nothing dropped, 440 Hz left, 1 kHz right."""
+    """30 s over wss with the test CA: one frame per media callback, nothing dropped, 440 Hz left, 1 kHz right.
+    The wall clock only brackets the length: uuid_kill returns before capture ends, and FreeSWITCH's timer skips
+    the ticks a late media thread missed (switch_time.c timer_next), so a slow host delivers less audio."""
     rx = receiver("tone")
     uuid = call(fs)
+    calls = stats(fs)["media_calls"]
     began = time.monotonic()
     assert start(fs, uuid, wss(rx.port), {"metadata": {"case": "tone"}}) == "+OK"
+    started = time.monotonic()
     ev.wait("connect", uuid)
     time.sleep(CALL_SECONDS)
     st = status(fs, uuid)
     assert st["state"] == "connected" and st["frames_dropped"] == 0 and st["last_ping_rtt_ms"] is not None
     assert st["url"] == wss(rx.port) and st["subprotocol"] == "audio-tap.v1" and st["rate"] == 16000
+    ending = time.monotonic()
     hangup(fs, uuid)
-    ended = time.monotonic()
     stopped = ev.wait("stopped", uuid)[0]
+    ended = time.monotonic()
+    calls = stats(fs)["media_calls"] - calls
     assert json.loads(stopped["_body"])["reason"] == "hangup"
     conn, = clean(rx.stop())
     start_msg = conn["start"]
@@ -264,7 +270,8 @@ def test_tone_call(fs, ev):
     assert conn["stop"]["reason"] == "hangup" and conn["stop"]["frames_dropped"] == 0 and conn["close_code"] == 1000
     assert conn["holes"] == 0 and conn["first_seq"] == 0
     received = conn["audio_bytes"] / (16000 * 2 * 2)
-    assert abs(received - (ended - began)) <= 0.1, (received, ended - began)
+    assert abs(conn["audio_bytes"] // 1280 - calls) <= 1, (conn["audio_bytes"] // 1280, calls)
+    assert ending - started - 0.25 <= received <= ended - began + 0.02, (received, ending - started, ended - began)
     rate, (left, right) = channels(conn["wav"])
     assert abs(peak(left, rate) - 440) <= 10 and abs(peak(right, rate) - 1000) <= 10
     no_taps(fs)
