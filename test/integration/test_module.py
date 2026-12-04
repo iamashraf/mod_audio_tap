@@ -1570,10 +1570,12 @@ def test_reload_tls_while_reconnecting(fs, ev):
 class FakeDns:
     """DNS on 127.0.0.1:53 for the FreeSWITCH container (mk/module.mk IT_RESOLV). An A query for one of `names`
     gets 127.0.0.1, an AAAA query for one gets no record, and any other query is swallowed: that lookup hangs
-    for the resolver's timeout (3 s, two tries). Closed, queries fail at once."""
+    for the resolver's timeout (3 s, two tries). Closed, queries fail at once. With `delay`, answers go out that
+    many seconds late."""
 
-    def __init__(self, names=()):
+    def __init__(self, names=(), delay=0):
         self.names = {n.lower() for n in names}
+        self.delay = delay
         self.queries = []  # (name, type)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 53))
@@ -1599,7 +1601,17 @@ class FakeDns:
                 continue
             answer = (b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x00\x00\x04\x7f\x00\x00\x01" if qtype == 1 else b"")
             head = data[:2] + b"\x81\x80\x00\x01" + (b"\x00\x01" if answer else b"\x00\x00") + b"\x00\x00\x00\x00"
-            self.sock.sendto(head + data[12:end] + answer, peer)
+            reply = head + data[12:end] + answer
+            if self.delay:
+                threading.Timer(self.delay, self._send, (reply, peer)).start()
+            else:
+                self._send(reply, peer)
+
+    def _send(self, reply, peer):
+        try:
+            self.sock.sendto(reply, peer)
+        except OSError:
+            pass
 
     def lookups(self, name):
         return sum(1 for n, t in self.queries if n == name and t == 1)
@@ -1610,9 +1622,9 @@ class FakeDns:
         self.sock.close()
 
 
-def test_dns_hang_blocks_nothing(fs, ev):
-    """A tap whose host name never resolves holds up nothing else: a reload answers at once, and a new tap
-    connects at once. unload -f while that lookup hangs finishes, and the module loads again."""
+def test_dns_hang_spares_the_service_thread(fs, ev):
+    """A tap whose host name never resolves does not hold up the service thread: a reload answers at once, and a
+    new tap connects at once. unload -f while that lookup hangs finishes, and the module loads again."""
     rx = receiver("dns-hang")
     dns = FakeDns()
     try:
@@ -1637,6 +1649,38 @@ def test_dns_hang_blocks_nothing(fs, ev):
     finally:
         dns.close()
     hangup(fs, stuck)
+    clean(rx.stop())
+
+
+def test_dns_lookup_times_out(fs, ev):
+    """More hung names than resolver threads. Each tap gives up its lookup after connect-timeout-ms (1 s here) and
+    retries later, so none waits on the resolver's own timeout. An address tap connects at once, and a tap to a
+    name that resolves connects once a resolver thread is free again."""
+    assert configure(fs, connect_timeout_ms=1000) == "+OK"
+    dns = FakeDns(["rx.test"])
+    good = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "dns-healthy"),
+                 "--cert", str(PKI / "rx-test.crt"), "--key", str(PKI / "rx-test.key")])
+    rx = receiver("dns-ip")
+    try:
+        uuid = call(fs)
+        began = time.monotonic()
+        for i in range(5):
+            assert start(fs, uuid, f"wss://hang{i}.test/tap", {"name": f"hang{i}"}) == "+OK"
+        wait_for(lambda: sum(dns.lookups(f"hang{i}.test") > 0 for i in range(5)) >= 4, what="4 hung lookups")
+        assert start(fs, uuid, f"wss://rx.test:{good.port}/tap", {"name": "healthy"}) == "+OK"
+        assert start(fs, uuid, f"wss://127.0.0.1:{rx.port}/tap", {"name": "ip"}) == "+OK"
+        ev.wait("connect", uuid, tap="ip", timeout=3)
+        for i in range(5):
+            reason = json.loads(ev.wait("connect_failed", uuid, tap=f"hang{i}", timeout=4)[0]["_body"])["reason"]
+            assert reason == "dns timeout", reason
+        assert time.monotonic() - began < 4.5
+        ev.wait("connect", uuid, tap="healthy", timeout=30)
+        hangup(fs, uuid)
+        ev.wait("stopped", uuid, count=7)
+    finally:
+        dns.close()
+    no_taps(fs)
+    clean(good.stop())
     clean(rx.stop())
 
 

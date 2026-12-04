@@ -24,12 +24,12 @@
  *  - one lws service thread: every connection, write, timer and free. Only it calls lws, except
  *    lws_cancel_service, which any thread may call.
  *  - TAP_RESOLVERS resolver threads (tap_ws.c): getaddrinfo for host names, so a slow lookup never holds up
- *    the service thread. They never touch a tap: only their request, under the dns mutex while it is
- *    listed, and lws_cancel_service with no lock held.
- * Lock order: reg mutex, then t->mutex, then conf_mutex. No lock is held across a call into lws or
- * FreeSWITCH, logging or event firing. The media thread only copies under t->mutex.
- * Lifetime: tap_reg.h. The tap is heap memory: the session pool would end with the session, while the
- * service thread may still be closing the connection. */
+ *    the service thread. A tap waits for its lookup at most connect-timeout-ms. A hung lookup keeps its thread
+ *    until the resolver gives up, so with every thread hung, other names wait (and time out) too. They never touch a
+ * tap: only their request, under the dns mutex while it is listed, and lws_cancel_service with no lock held. Lock
+ * order: reg mutex, then t->mutex, then conf_mutex. No lock is held across a call into lws or FreeSWITCH, logging or
+ * event firing. The media thread only copies under t->mutex. Lifetime: tap_reg.h. The tap is heap memory: the session
+ * pool would end with the session, while the service thread may still be closing the connection. */
 #ifndef TAP_WS_H
 #define TAP_WS_H
 #include <switch.h>

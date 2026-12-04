@@ -572,6 +572,7 @@ static void dns_submit(tap_t *t)
 	(void)snprintf(d->host, sizeof(d->host), "%s", t->url.host);
 	d->t = t;
 	t->dns = d;
+	t->deadline_ms = now_ms() + (uint64_t)t->connect_timeout_ms;
 	set_state(t, TAP_ST_RESOLVING);
 	pthread_mutex_lock(&dns.mutex);
 	for (pp = &dns.queue; *pp; pp = &(*pp)->next) {}
@@ -1254,8 +1255,14 @@ static void step(tap_t *t, uint64_t now)
 		}
 		break;
 	case TAP_ST_RESOLVING:
-		/* the lookup is waited for: the resolver's own timeouts bound it */
-		if (stop) { finish(t); }
+		if (stop) {
+			finish(t);
+		} else if (now >= t->deadline_ms) {
+			/* connect-timeout-ms covers the lookup too: a hung name never keeps a tap waiting longer. The lookup
+			 * itself runs on until the resolver gives up, and keeps its thread until then. */
+			dns_cancel(t);
+			conn_failed_now(t, "dns timeout");
+		}
 		break;
 	case TAP_ST_CONNECTING:
 		if (stop) {
