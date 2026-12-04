@@ -84,53 +84,8 @@ RUN printf '%s\n' /usr/local/freeswitch/lib > /etc/ld.so.conf.d/freeswitch.conf 
 
 # Minimal config: no SIP profiles, event socket on loopback with a random password per start.
 # mod_local_stream is built but not loaded: it refuses to load without a configured directory.
-COPY <<'XML' /usr/local/freeswitch/conf/freeswitch.xml
-<?xml version="1.0"?>
-<document type="freeswitch/xml">
-  <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /proc/sys/kernel/random/uuid"/>
-  <section name="configuration">
-    <configuration name="switch.conf">
-      <settings/>
-    </configuration>
-    <configuration name="modules.conf">
-      <modules>
-        <load module="mod_console"/>
-        <load module="mod_event_socket"/>
-        <load module="mod_commands"/>
-        <load module="mod_dptools"/>
-        <load module="mod_dialplan_xml"/>
-        <load module="mod_loopback"/>
-        <load module="mod_sofia"/>
-        <load module="mod_sndfile"/>
-        <load module="mod_native_file"/>
-        <load module="mod_tone_stream"/>
-      </modules>
-    </configuration>
-    <configuration name="console.conf">
-      <mappings>
-        <map name="all" value="console,info,notice,warning,err,crit,alert"/>
-      </mappings>
-      <settings>
-        <param name="loglevel" value="info"/>
-      </settings>
-    </configuration>
-    <configuration name="event_socket.conf">
-      <settings>
-        <param name="listen-ip" value="127.0.0.1"/>
-        <param name="listen-port" value="8021"/>
-        <param name="password" value="$${esl_password}"/>
-      </settings>
-    </configuration>
-    <configuration name="sofia.conf">
-      <profiles/>
-    </configuration>
-    <X-PRE-PROCESS cmd="include" data="autoload_configs/*.conf.xml"/>
-  </section>
-  <section name="dialplan">
-    <context name="default"/>
-  </section>
-</document>
-XML
+# A file, not a heredoc: Podman 4.9 (Ubuntu 24.04) cannot COPY a heredoc.
+COPY conf/base/freeswitch.xml /usr/local/freeswitch/conf/freeswitch.xml
 
 ENV PATH=/usr/local/freeswitch/bin:$PATH \
     PKG_CONFIG_PATH=/usr/local/freeswitch/lib/pkgconfig
