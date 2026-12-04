@@ -13,8 +13,8 @@
         <param name="rtp-ip" value="127.0.0.1"/>
         <param name="sip-port" value="5070"/>
         <param name="auth-calls" value="false"/>
-        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16"/>
-        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16@16000h"/>
+        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16@16000h"/>
         <param name="rtp-timer-name" value="soft"/>
       </settings>
     </profile>
@@ -26,8 +26,8 @@
         <param name="rtp-ip" value="127.0.0.1"/>
         <param name="sip-port" value="5080"/>
         <param name="auth-calls" value="false"/>
-        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16"/>
-        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16"/>
+        <param name="inbound-codec-prefs" value="PCMU,PCMA,L16@16000h"/>
+        <param name="outbound-codec-prefs" value="PCMU,PCMA,L16@16000h"/>
         <param name="rtp-timer-name" value="soft"/>
       </settings>
     </profile>

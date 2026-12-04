@@ -984,6 +984,35 @@ def test_sip_hold_unhold(sofia, ev):
     assert abs(peak(tail, rate) - 440) <= 10
 
 
+def test_sip_codec_and_ptime_change(sofia, ev):
+    """Mid-call re-INVITEs change the callee leg's ptime (PCMU 20 ms to 30 ms), then its codec and rate
+    (L16 at 16 kHz). The tap stays connected with no hole and no format error, and the tones stay where
+    they were."""
+    rx = receiver("sip-reneg")
+    a, b = sip_call(sofia)
+    errors = stats(sofia)["format_errors"]
+    assert start(sofia, b, wss(rx.port)) == "+OK"
+    ev.wait("connect", b)
+    time.sleep(2)
+    # FreeSWITCH logs each codec it sets on a leg. The callee may go back to 20 ms on its own, when the
+    # caller keeps sending 20 ms packets ("Asynchronous PTIME not supported").
+    for codec, logged in (("PCMU@30i", "PCMU/8000 30 ms"), ("L16@16000h@20i", "L16/16000 20 ms")):
+        before = len(ev.log_text())
+        assert sofia.api(f"uuid_media_reneg {a} ={codec}").startswith("+OK")
+        wait_for(lambda: re.search(rf"Set Codec sofia/callee/\S+ {logged}", ev.log_text()[before:]),
+                 what=f"callee on {codec}")
+        time.sleep(3)
+    st = status(sofia, b)
+    assert st["state"] == "connected" and st["reconnects"] == 0
+    hangup(sofia, a)
+    ev.wait("stopped", b)
+    conn, = clean(rx.stop())
+    assert conn["holes"] == 0 and stats(sofia)["format_errors"] == errors
+    rate, (left, right) = channels(conn["wav"])
+    tail = slice(-2 * rate, None)  # on L16 at 16 kHz
+    assert abs(peak(left[tail], rate) - 440) <= 10 and abs(peak(right[tail], rate) - 1000) <= 10
+
+
 def test_pause_survives_reconnect(fs, ev):
     """Paused, then the connection dies: the new connection repeats pause right after start."""
     rx = receiver("pause-reconnect", "--no-pong-after", "0")
