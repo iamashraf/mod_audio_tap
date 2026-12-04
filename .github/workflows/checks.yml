@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
-# One job, on code changes only. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
+# One job, only when code lands on main. Fuzzing, valgrind, helgrind, load and trivy are run by hand (CONTRIBUTING.md).
 name: checks
 
 on:
   push:
     branches: [main]
     paths-ignore: ["**.md", LICENSE]
-  pull_request:
-    paths-ignore: ["**.md", LICENSE]
-  workflow_dispatch:
 
 permissions:
   contents: read

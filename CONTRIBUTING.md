@@ -59,6 +59,6 @@ New message types and fields keep version 1, because receivers ignore what they 
 ## Submitting changes
 
 - One topic per pull request. Each commit message says what changed, why, and how you checked it.
-- CI runs `make check` and `make receiver-test` on code changes. Say in the pull request which of the deeper checks you ran and their results.
+- CI runs only after a code change is merged to `main`. Run `make check` and `make receiver-test` first, and say in the pull request which checks you ran and their results.
 
 Contributions are licensed under the [MPL-2.0](LICENSE), the license of this project.
