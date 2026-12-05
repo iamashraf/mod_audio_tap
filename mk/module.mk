@@ -33,7 +33,7 @@ IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 -
 	-e "IT_CRED=it-user:pa ss:7f3a9c" --sysctl net.ipv4.ip_unprivileged_port_start=53 \
 	$(if $(IT_RESOLV),-v $(IT_RESOLV):/etc/resolv.conf:ro) \
 	$(foreach d,db log run recordings cache storage,--tmpfs /usr/local/freeswitch/$(d):mode=1777) \
-	-v $(IT_VOLUME):/it $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
+	-v $(IT_VOLUME):/it $(IT_PRELOAD) $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
 IT_FS_IMAGE ?= $(RUNTIME_IMAGE)
 IT_RESOLV ?= $(CURDIR)/build/it/resolv.conf
 IT_FS_CMD ?= freeswitch -nonat -nf -nort -c -conf /it/conf -log /usr/local/freeswitch/log -db /usr/local/freeswitch/db
@@ -52,7 +52,18 @@ it-setup: it-image
 		python -c "import secrets; print(secrets.token_hex(16))" > /it/esl.pw && chmod 600 /it/esl.pw && \
 		chown -R 10001:10001 /it && chmod 700 /it/pki'
 
-integration: image it-setup
+# test_dead_service_thread_refuses_starts: a test-only lws_service, preloaded for this run only.
+LWS_FAIL := $(CURDIR)/build/it/lws_fail.so
+
+lws-fail: image
+	mkdir -p build/it
+	$(PODMAN) run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
+		so=$$(basename $$(ls /usr/local/lib/libwebsockets.so.[0-9]* | head -n 1)) && \
+		cc -shared -fPIC -O2 -Wall -Wextra -Werror -DLWS_SONAME="\"$$so\"" -o /out/lws_fail.so /src/lws_fail.c -ldl'
+
+integration: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
+integration: image it-setup lws-fail
 	$(IT_FS_RUN)
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
@@ -62,7 +73,7 @@ integration: image it-setup
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) test_module.py; \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
-.PHONY: it-image it-setup integration
+.PHONY: it-image it-setup lws-fail integration
 
 # Every check a change must pass before review. Fuzzing, valgrind and trivy run separately.
 check: unit lint integration
@@ -125,7 +136,7 @@ PROBE_IMAGE := localhost/mod_audio_tap-probe:$(FS_VERSION:v%=%)
 
 probe:
 	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg TAP_EXTRA_CFLAGS=-DTAP_PROBE -t $(PROBE_IMAGE) -f Containerfile .
-	$(MAKE) --no-print-directory integration IT_FS_IMAGE=$(PROBE_IMAGE) PYTEST_IT="-s -rA -k probe"
+	$(MAKE) --no-print-directory integration IT_FS_IMAGE=$(PROBE_IMAGE) IT_PRELOAD= PYTEST_IT="-s -rA -k probe"
 
 .PHONY: probe
 

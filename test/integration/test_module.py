@@ -1917,3 +1917,30 @@ def test_ended_early_pause_not_announced_on_reconnect(fs, ev):
     ev.wait("stopped", uuid)
     first, second = clean(rx.stop())
     assert [e["event"] for e in second["events"]] == []
+
+
+def test_dead_service_thread_refuses_starts(fs, ev):
+    """If lws_service fails (forced by lws_fail.c), new starts are refused and status still answers;
+    unload and load recovers."""
+    rx = receiver("dead-thread")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"name": "a"}) == "+OK"
+    ev.wait("connect", uuid)
+    flag = OUT / "fail-service"
+    before = len(ev.log_text())
+    try:
+        flag.touch()
+        wait_for(lambda: "lws_service failed" in ev.log_text()[before:], what="the service thread to fail")
+        flag.unlink()
+        reply = start(fs, uuid, wss(rx.port), {"name": "b"})
+        assert reply.startswith("-ERR") and "network thread failed" in reply, reply
+        assert isinstance(status(fs, uuid, "a"), dict)
+    finally:
+        # the dead thread frees no tap: reload, or every later test fails
+        flag.unlink(missing_ok=True)
+        assert fs.api("reload mod_audio_tap").startswith("+OK")
+    hangup(fs, uuid)
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    rx.kill()
