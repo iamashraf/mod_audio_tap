@@ -203,6 +203,20 @@ static void test_limits(void)
 	assert(parse(json) == -1);
 }
 
+/* cJSON reprints 1e14 as 100000000000000, so metadata can grow past the start message buffer. */
+static void test_metadata_growth(void)
+{
+	char json[TAP_OPTIONS_MAX], err[128];
+	tap_options_t o;
+	size_t n = (size_t)snprintf(json, sizeof(json), "{\"metadata\":{\"a\":[1e14");
+	int i;
+
+	for (i = 0; i < 2000; i++) { n += (size_t)snprintf(json + n, sizeof(json) - n, ",1e14"); }
+	(void)snprintf(json + n, sizeof(json) - n, "]}}");
+	assert(tap_options_parse(json, &o, err, sizeof(err)) == -1);
+	assert(strstr(err, "metadata too long"));
+}
+
 static void test_errors_hide_values(void)
 {
 	assert(parse("{\"auth\":{\"bearer\":\"SECRET one\"}}") == -1 && !strstr(err, "SECRET"));
@@ -461,6 +475,7 @@ int main(void)
 	test_fields();
 	test_rejects();
 	test_limits();
+	test_metadata_growth();
 	test_errors_hide_values();
 	test_url();
 	test_same_origin();

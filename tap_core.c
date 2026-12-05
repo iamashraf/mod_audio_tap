@@ -229,11 +229,9 @@ uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap)
 	}
 	if (w->count < cap) {
 		w->count++;
-		return now_ms > w->start_ms ? now_ms : w->start_ms;
+		return now_ms;
 	}
-	w->start_ms += MINUTE_MS;
-	w->count = 1;
-	return w->start_ms;
+	return w->start_ms + MINUTE_MS;
 }
 
 int tap_rate_allow(tap_window_t *w, uint64_t now_ms, unsigned per_sec)

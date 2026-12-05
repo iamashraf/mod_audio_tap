@@ -210,6 +210,13 @@ static void test_window(void)
 	assert(tap_window_admit(&w, 1010, 3) == 61000);
 	assert(tap_window_admit(&w, 61000, 3) == 61000);
 	assert(tap_window_admit(&w, 200000, 3) == 200000);
+	/* a deferred call takes no slot: the next window still admits the full cap */
+	assert(tap_window_admit(&w, 200000, 3) == 200000);
+	assert(tap_window_admit(&w, 200000, 3) == 200000);
+	assert(tap_window_admit(&w, 200001, 3) == 260000);
+	assert(tap_window_admit(&w, 200002, 3) == 260000);
+	for (i = 0; i < 3; i++) { assert(tap_window_admit(&w, 260000, 3) == 260000); }
+	assert(tap_window_admit(&w, 260000, 3) == 320000);
 }
 
 static void test_rand(void)

@@ -43,6 +43,7 @@ All are JSON objects with `type`.
 - The first frame captured after `resume` has flag bit 0 set. If that frame is dropped, the next one sent carries the flag.
 - After reconnect, `start` has `resumed:true` and `last_seq` = last seq written to the previous connection (null if none). The first audio frame has flag bit 0 set.
 - After a reconnect, a tap that has been paused sends its latest `pause` or `resume` event again right after `start`, with the same `ts_ms`. So a tap that is still paused sends `pause` again.
+- On the first connection that gets a `start`, a tap sends `pause` only if it is paused then. An earlier pause that has ended is not reported.
 
 ## Server messages
 Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with a string `type` becomes an event and is never acted on. Binary frames are rejected and logged once.

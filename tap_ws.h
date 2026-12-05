@@ -140,11 +140,13 @@ typedef struct tap_s {
 	tap_rx_t rx;
 	char filter_error[TAP_ERROR_MAX]; /* why we ended or refused a connection ourselves */
 	int filter_refused;				  /* the server's answer was wrong: retry slowly */
+	tap_ev_t announce_ev;			  /* latest_pr as it was when the connection opened */
 } tap_t;
 
 typedef struct {
 	tap_reg_t reg;
 	atomic_int accepting; /* new taps allowed */
+	atomic_int dead;	  /* the service thread failed: no new taps */
 	pthread_mutex_t conf_mutex;
 	tap_conf_t conf; /* guarded by conf_mutex */
 	switch_memory_pool_t *pool;

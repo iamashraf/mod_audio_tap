@@ -852,7 +852,7 @@ static void established(tap_t *t, struct lws *wsi)
 	set_state(t, TAP_ST_OPEN);
 	pthread_mutex_lock(&t->mutex);
 	if (t->start_written) { tap_buffer_mark_gap(t->ring); }
-	/* Only the latest pause or resume is sent, right after start. */
+	/* At most the latest pause or resume is sent, right after start. */
 	for (i = 0; i < t->ev_count; i++) {
 		tap_ev_t ev = t->events[(t->ev_head + i) % TAP_EVENTS_MAX];
 
@@ -862,7 +862,10 @@ static void established(tap_t *t, struct lws *wsi)
 		}
 	}
 	t->ev_count = kept;
+	/* A receiver that never got a start has seen no pause for a resume to end. */
+	if (!t->start_written) { t->ever_paused = t->paused; }
 	announce = t->ever_paused;
+	t->announce_ev = t->latest_pr;
 	t->last_error[0] = '\0';
 	pthread_mutex_unlock(&t->mutex);
 	t->need_start = 1;
@@ -1038,10 +1041,7 @@ static int on_writeable(tap_t *t)
 	}
 	if (t->need_announce) {
 		t->need_announce = 0;
-		pthread_mutex_lock(&t->mutex);
-		ev = t->latest_pr;
-		pthread_mutex_unlock(&t->mutex);
-		if (write_text(t, build_event(&ev))) { return -1; }
+		if (write_text(t, build_event(&t->announce_ev))) { return -1; }
 		goto next;
 	}
 	/* One critical section, so a resume event goes before the frames after it. */
@@ -1286,7 +1286,8 @@ static void step(tap_t *t, uint64_t now)
 		if (more || t->ping_due) { want_write(t); }
 		break;
 	case TAP_ST_DRAINING:
-		if (now >= t->hard_deadline_ms || now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
+		/* No pings while draining, so the pong age says nothing here. */
+		if (now >= t->hard_deadline_ms) {
 			if (!t->filter_error[0]) { (void)snprintf(t->filter_error, sizeof(t->filter_error), "drain timeout"); }
 			kill_conn(t);
 			break;
@@ -1377,6 +1378,7 @@ static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
 		if (lws_service(ws.ctx, 0) < 0) {
 			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_CRIT,
 							  "audio_tap: lws_service failed: the service thread ends and taps no longer send\n");
+			atomic_store(&tap_globals.dead, 1);
 			break;
 		}
 	}

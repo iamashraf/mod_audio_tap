@@ -35,7 +35,8 @@
     <!-- <param name="auth-bearer" value="$${audio_tap_token}"/> -->
     <!-- HTTP Basic instead of a bearer: user:password, in cred-file (best) or cred, as above. It follows the same
          origin rule, and neither loads with a ws:// default-url. Not with auth-bearer. A bearer in the start options or
-         audio_tap_bearer replaces it. auth-scheme accepts only basic. -->
+         audio_tap_bearer replaces it. auth-scheme accepts only basic. A password with a double quote does not
+         survive $${}: use cred-file for it. -->
     <!-- <param name="cred-file" value="/etc/audio_tap/cred"/> -->
     <!-- <param name="cred" value="$${audio_tap_cred}"/> -->
     <!-- <param name="auth-scheme" value="basic"/> -->

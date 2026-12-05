@@ -10,7 +10,7 @@
 - TLS 1.2+, mTLS and bearer tokens. The config token goes only to `default-url`'s origin. A start that does not get it logs one warning, and only if the tap starts.
 - `auth-bearer-file` and `cred-file`: the secret in a file, checked like the client key and read again at every reload. A param and its `-file` form cannot both be set.
 - HTTP Basic from the config: `cred` and `auth-scheme`. `cred` goes only to `default-url`'s origin and only over `wss://`. A per-start bearer replaces it.
-- A critical log line if the libwebsockets service loop fails and its thread ends.
+- A critical log line if the libwebsockets service loop fails and its thread ends. Later starts are refused.
 - Reconnect with backoff, and resume with `last_seq`.
 - Pause and resume, plus DTMF and hold events.
 - The `audio_tap` API command and dialplan application, `audio_tap::*` events, `status` and `stats`.

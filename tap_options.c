@@ -180,6 +180,8 @@ static const char *parse_field(const cJSON *item, tap_options_t *o)
 		}
 		o->metadata_json = cJSON_PrintUnformatted(item);
 		if (!o->metadata_json) { return "out of memory"; }
+		/* Reprinting can grow it past what the start message holds. */
+		if (strlen(o->metadata_json) > TAP_OPTIONS_MAX) { return "metadata too long"; }
 	} else if (!strcmp(key, "headers")) {
 		return parse_headers(item, o);
 	} else if (!strcmp(key, "auth")) {

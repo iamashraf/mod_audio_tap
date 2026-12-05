@@ -1840,3 +1840,80 @@ def test_probe_media_callback(fs, ev):
         hangup(fs, uuid)
     print("probe tap", json.dumps(tapped))
     print("probe control", json.dumps(control))
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.parametrize("verbs,expected", [(("pause", "resume"), []), (("pause",), ["pause"])])
+def test_pause_before_first_connect(fs, ev, verbs, expected):
+    """The first connection hears of a pause only if the tap is still paused: never a lone resume."""
+    port = free_port()
+    uuid = call(fs)
+    assert start(fs, uuid, wss(port)) == "+OK"
+    for verb in verbs:
+        assert fs.api(f"audio_tap {uuid} {verb}") == "+OK"
+    rx = receiver(f"early-{len(verbs)}", port=port)
+    ev.wait("connect", uuid)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    conn, = clean(rx.stop())
+    assert [e["event"] for e in conn["events"]] == expected
+
+
+def test_unhold_of_a_dropped_hold(sofia, ev):
+    """A hold dropped because the event queue is full is not followed by its unhold."""
+    port = free_port()
+    a, b = sip_call(sofia)
+    assert start(sofia, b, wss(port)) == "+OK"
+    sofia.api(f"uuid_send_dtmf {a} {'1' * 80}@100")
+    wait_for(lambda: status(sofia, b)["events_dropped"] > 0, 40, what="a full event queue")
+    assert sofia.api(f"uuid_hold {a}").startswith("+OK")
+    time.sleep(1.5)
+    rx = receiver("hold-dropped", port=port)
+    ev.wait("connect", b)
+    time.sleep(1)
+    assert sofia.api(f"uuid_hold off {a}").startswith("+OK")
+    time.sleep(1.5)
+    hangup(sofia, a)
+    ev.wait("stopped", b)
+    conn, = clean(rx.stop())
+    assert [e["event"] for e in conn["events"] if e["event"] in ("hold", "unhold")] == []
+
+
+def test_drain_outlasts_the_ping_timeout(fs, ev):
+    """Stopped just before the pong would be overdue, with a receiver that reads nothing: the drain still
+    gets its own deadline, because no pings are sent while draining."""
+    assert configure(fs, ping_interval_s=9, ping_timeout_s=10, allow_insecure="true") == "+OK"
+    out = OUT / "drain-ping"
+    out.mkdir(parents=True, exist_ok=True)
+    rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(out), "--insecure", "--stall-after", "10"])
+    uuid = call(fs)
+    assert start(fs, uuid, f"ws://localhost:{rx.port}/tap", {"rate": 48000, "mix": "stereo"}) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(8.5)
+    began = time.monotonic()
+    assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+    ev.wait("stopped", uuid)
+    assert time.monotonic() - began > 3
+    rx.kill()
+
+
+def test_ended_early_pause_not_announced_on_reconnect(fs, ev):
+    """A pause that ended before the first connection is not announced after a reconnect either."""
+    port = free_port()
+    uuid = call(fs)
+    assert start(fs, uuid, wss(port)) == "+OK"
+    for verb in ("pause", "resume"):
+        assert fs.api(f"audio_tap {uuid} {verb}") == "+OK"
+    rx = receiver("early-reconnect", "--drop-after", "50", port=port)
+    ev.wait("reconnect", uuid, timeout=20)
+    time.sleep(1)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    first, second = clean(rx.stop())
+    assert [e["event"] for e in second["events"]] == []

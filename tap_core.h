@@ -71,7 +71,7 @@ typedef struct {
 	unsigned count;
 } tap_window_t;
 
-/* Earliest time at or after now_ms for one more connect, at most cap per minute. Counts the connect. */
+/* Earliest time at or after now_ms for one more connect, at most cap per minute. Counts it only if now. */
 uint64_t tap_window_admit(tap_window_t *w, uint64_t now_ms, unsigned cap);
 
 /* At most per_sec calls in each second that starts at the first one: 1 allowed, 0 refused. Counts it. */

@@ -59,10 +59,11 @@ void tap_fire(const tap_t *t, const char *what, const char *json)
 	switch_event_fire(&event);
 }
 
-/* Caller holds t->mutex. Pause and resume evict DTMF and hold first, each other only when none is left. */
-static void queue_event(tap_t *t, tap_ev_t ev)
+/* Caller holds t->mutex. Pause and resume evict DTMF and hold first, each other only when none is left.
+ * 0 if ev was dropped. */
+static int queue_event(tap_t *t, tap_ev_t ev)
 {
-	if (t->opt.subprotocol != TAP_SUB_V1) { return; }
+	if (t->opt.subprotocol != TAP_SUB_V1) { return 1; }
 	if (t->ev_count == TAP_EVENTS_MAX) {
 		size_t i;
 
@@ -73,7 +74,7 @@ static void queue_event(tap_t *t, tap_ev_t ev)
 		}
 		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
 			TAP_COUNT(t, events_dropped, 1);
-			return;
+			return 0;
 		}
 		if (i == t->ev_count) { i = 0; }
 		for (; i + 1 < t->ev_count; i++) {
@@ -84,6 +85,7 @@ static void queue_event(tap_t *t, tap_ev_t ev)
 	}
 	t->events[(t->ev_head + t->ev_count) % TAP_EVENTS_MAX] = ev;
 	t->ev_count++;
+	return 1;
 }
 
 /* DTMF and hold on a tapped channel. Runs on an event thread. */
@@ -125,9 +127,11 @@ static void on_channel_event(switch_event_t *event)
 		} else if (t->held != hold) {
 			tap_ev_t ev = {hold ? TAP_EV_HOLD : TAP_EV_UNHOLD, tap_capture_ms(&t->cap), 0, 0};
 
-			t->held = hold;
-			queue_event(t, ev);
-			wake = 1;
+			/* Unchanged if dropped, so the receiver never gets an unhold without its hold. */
+			if (queue_event(t, ev)) {
+				t->held = hold;
+				wake = 1;
+			}
 		}
 		pthread_mutex_unlock(&t->mutex);
 		if (wake) { tap_ws_wake(t); }
@@ -559,6 +563,10 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	memset(&opt, 0, sizeof(opt));
 	if (!atomic_load(&tap_globals.accepting)) {
 		(void)snprintf(err, errlen, "module is stopping");
+		goto refused;
+	}
+	if (atomic_load(&tap_globals.dead)) {
+		(void)snprintf(err, errlen, "the network thread failed: unload and load mod_audio_tap");
 		goto refused;
 	}
 	conf = malloc(sizeof(*conf));
