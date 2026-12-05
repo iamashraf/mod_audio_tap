@@ -59,7 +59,6 @@ Comment only what the code cannot show, such as a rule that must not be broken o
 
 - Record a design decision outside the code, in the pull request or your own notes, not in a comment.
 - A line that guards a concurrency, memory-safety or security rule keeps one line stating the rule, such as `/* Never attach once an unload has begun. */`. Do not break such a rule without saying so in the pull request.
-- `.claude/skills/delete-comment/SKILL.md` describes how to review comments and prove behaviour did not change.
 
 ## Protocol changes
 
