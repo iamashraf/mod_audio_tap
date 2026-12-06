@@ -46,7 +46,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 |---|---|---|
 | At most 20 `server_message` events per tap per second, and 500 per second across all taps. | The rest count in `server_events_dropped`. The caps count events, not bytes: 500 events at `max-message-bytes` 65536 (default) are about 32 MB/s, at 1 MiB about 500 MB/s. Lower it if event subscribers are slow. | Code, Test |
 | DTMF and hold events reach at most 16 taps on one call. | Taps beyond that get none. | Code |
-| At most 64 events wait per tap. A new DTMF, hold or unhold then is dropped. | A dropped hold is not reported, nor is its unhold. A dropped unhold leaves the receiver showing the call as held until a later unhold arrives. | Code, Test |
+| At most 64 events wait per tap. When 64 wait, a new DTMF, hold or unhold is dropped. | A dropped hold is not reported, nor is its unhold. A dropped unhold leaves the receiver showing the call as held until a later unhold arrives. | Code, Test |
 | A pause or resume that finds 64 waiting drops the oldest DTMF. With none, it drops the two oldest hold or unhold events. With fewer than two, it drops the oldest pause or resume. | The receiver can miss a whole hold, or see a `resume` without its `pause`. | Code, Test |
 | Frames captured before a pause may still be sent after it. | Pause a moment before the sensitive part. | Code |
 | Pause applies to DTMF events when they arrive, not when the key was pressed. | A digit pressed just before resume can be sent after it. | Code |

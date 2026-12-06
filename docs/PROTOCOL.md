@@ -19,7 +19,7 @@ All are JSON objects with `type`.
 - `start` is the first message on every connection. `started_at` is UTC, RFC 3339, and is the tap start, not the connection start.
 - `layout` values: `caller`, `agent`, `mixed`. Its length equals `channels`.
 - `event`: `pause`, `resume`, `dtmf`, `hold`, `unhold`.
-- A client may drop events when too many are waiting. It may drop a queued `hold` or `unhold` only together with the next one, so the two cancel out. A new `hold` or `unhold` that finds the queue full is dropped alone.
+- A client may drop events when too many are waiting. `hold` and `unhold` still alternate: a queued one is dropped only together with the next `hold` or `unhold`. A receiver can miss a whole hold. It can also miss the end of one until a later `unhold`.
 - `stop.reason`: `hangup`, `api`, `server`, `shutdown`, or the reason given to `audio_tap stop`. After it, close 1000.
 - Receivers ignore text messages with an unknown `type`, and unknown members of known messages. Such additions keep version 1.
 
