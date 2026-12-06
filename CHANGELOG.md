@@ -28,7 +28,6 @@
 ### Fixed
 
 - A pause or resume that found the event queue full could drop a queued `hold` or `unhold` alone. It now drops DTMF first, and drops hold events only in pairs.
-- A tap start could discard queued inbound audio. `Containerfile` now applies [freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248) (commit `c13adcc`, not merged upstream). The PR gives the cause: "`switch_core_media_bug_add()` unconditionally calls hard mute" and the handler then flushes "every time, even when the channel was never muted". Your own FreeSWITCH build needs the patch too.
 - A tap start could discard queued inbound audio. `Containerfile` now applies [freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248) (commit `c13adcc`, not merged upstream) from a copy in `patches/`, so the build does not fetch that commit. The PR gives the cause: "`switch_core_media_bug_add()` unconditionally calls hard mute" and the handler then flushes "every time, even when the channel was never muted". Your own FreeSWITCH build needs the patch too.
 - Call UUIDs over 36 characters were cut, so `pause` and `stop` by the real UUID failed and DTMF and hold events were missed. The limit is now FreeSWITCH's own, 256.
 - Part of a server message left by a lost connection was joined to the next connection's first message.
