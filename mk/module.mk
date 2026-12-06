@@ -80,7 +80,7 @@ integration: image it-setup lws-fail mute-probe
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
 		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) \
 		-e IT_CONCURRENT=$(IT_CONCURRENT) -e IT_SOAK=$(IT_SOAK) \
-		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) \
+		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -v $(CURDIR)/contrib:/contrib:ro -w /test/integration $(IT_IMAGE) \
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) $(IT_TESTS); \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 

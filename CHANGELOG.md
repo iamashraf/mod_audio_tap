@@ -18,6 +18,7 @@
 - The `audio_tap` API command and dialplan application, `audio_tap::*` events, `status` and `stats`.
 - A test receiver, `test/receiver.py`.
 - A Prometheus exporter for `audio_tap stats`, `contrib/audio_tap_exporter.py` ([docs/REFERENCE.md](docs/REFERENCE.md#metrics)).
+- The `stats` fields `connected_taps`, `disconnects`, `mutes_applied`, `unmutes_applied` and `frames_silenced`, `muted` in `status`, and example alert rules ([docs/REFERENCE.md](docs/REFERENCE.md#what-to-alert-on)).
 - `make check` runs the unit tests, lint and the integration test. Lint includes shellcheck.
 - `make asan` runs the integration test against an AddressSanitizer and UndefinedBehaviorSanitizer build.
 - `make verify` runs every gate in turn and stops at the first failure.

@@ -150,11 +150,16 @@ def test_tap_then_mute_and_unmute(rooms, conference, ev):
     assert start(conference, ua, wss(rx.port), {"rate": 8000}) == "+OK"
     started = time.monotonic()
     tap(conference, ub, rx)
+    before = t.stats(conference)
     a.speak(0x10)
     room.cmd("mute", ua)
     a.speak(0x11)
+    assert status(conference, ua)["muted"] is True
     room.cmd("unmute", ua)
     a.speak(0x12)
+    after = t.stats(conference)
+    assert [after[k] - before[k] for k in ("mutes_applied", "unmutes_applied")] == [1, 1]
+    assert after["frames_silenced"] > before["frames_silenced"]
     # the conference itself is unchanged
     assert b.got[0x10] > SPOKEN and b.got[0x11] == 0 and b.got[0x12] > SPOKEN, b.got
     ending = time.monotonic()

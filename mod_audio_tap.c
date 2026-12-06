@@ -218,6 +218,8 @@ static void push_frame(void *ctx, const int16_t *frame, size_t bytes, uint64_t t
 	push_ctx_t *c = ctx;
 
 	if (tap_buffer_push(c->t->ring, frame, bytes, ts_ms) == 1) { atomic_fetch_add(&tap_globals.frames_dropped, 1); }
+	/* A mono-agent tap holds no caller audio, so a mute silences nothing in it. */
+	if (c->t->muted && c->t->opt.mix != TAP_MIX_MONO_AGENT) { atomic_fetch_add(&tap_globals.frames_silenced, 1); }
 	c->pushed = 1;
 }
 
@@ -275,6 +277,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 
 		/* Always queued: a full queue makes room for a mute or unmute. */
 		t->muted = muted;
+		atomic_fetch_add(muted ? &tap_globals.mutes_applied : &tap_globals.unmutes_applied, 1);
 		t->ever_muted = 1;
 		t->latest_mute = ev;
 		queue_event(t, ev);
@@ -834,13 +837,14 @@ static char *status_json(tap_t *t)
 	uint64_t dropped;
 	size_t buffered;
 	int64_t rtt;
-	int paused;
+	int paused, muted;
 
 	if (!o) { return NULL; }
 	/* Copy under the lock, build after: the media thread waits on this lock. */
 	pthread_mutex_lock(&t->mutex);
 	state = tap_state_name(t);
 	paused = t->paused;
+	muted = t->muted;
 	dropped = tap_buffer_dropped(t->ring);
 	buffered = tap_buffer_count(t->ring);
 	rtt = t->rtt_ms;
@@ -849,6 +853,7 @@ static char *status_json(tap_t *t)
 	cJSON_AddStringToObject(o, "name", t->node.name);
 	cJSON_AddStringToObject(o, "state", state);
 	cJSON_AddBoolToObject(o, "paused", paused);
+	cJSON_AddBoolToObject(o, "muted", muted);
 	cJSON_AddStringToObject(o, "url", t->url_redacted);
 	cJSON_AddStringToObject(o, "subprotocol",
 							t->opt.subprotocol == TAP_SUB_DRACHTIO ? "audio.drachtio.org" : "audio-tap.v1");
@@ -889,6 +894,7 @@ static char *stats_json(void)
 
 	if (!o) { return NULL; }
 	cJSON_AddNumberToObject(o, "active_taps", (double)tap_reg_count(&g->reg));
+	cJSON_AddNumberToObject(o, "connected_taps", (double)atomic_load(&g->connected_taps));
 	cJSON_AddBoolToObject(o, "network_thread_dead", atomic_load(&g->dead));
 	cJSON_AddNumberToObject(o, "taps_started", (double)atomic_load(&g->started));
 	cJSON_AddNumberToObject(o, "taps_refused", (double)atomic_load(&g->refused));
@@ -897,6 +903,7 @@ static char *stats_json(void)
 							(double)(atomic_load(&g->frames_dropped) + atomic_load(&g->drain_dropped)));
 	cJSON_AddNumberToObject(o, "bytes_sent", (double)atomic_load(&g->bytes_sent));
 	cJSON_AddNumberToObject(o, "reconnects", (double)atomic_load(&g->reconnects));
+	cJSON_AddNumberToObject(o, "disconnects", (double)atomic_load(&g->disconnects));
 	cJSON_AddNumberToObject(o, "connect_failures", (double)atomic_load(&g->connect_failures));
 	cJSON_AddNumberToObject(o, "ping_timeouts", (double)atomic_load(&g->ping_timeouts));
 	cJSON_AddNumberToObject(o, "server_stops", (double)atomic_load(&g->server_stops));
@@ -907,6 +914,9 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
 	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
 	cJSON_AddNumberToObject(o, "format_errors", (double)atomic_load(&g->format_errors));
+	cJSON_AddNumberToObject(o, "mutes_applied", (double)atomic_load(&g->mutes_applied));
+	cJSON_AddNumberToObject(o, "unmutes_applied", (double)atomic_load(&g->unmutes_applied));
+	cJSON_AddNumberToObject(o, "frames_silenced", (double)atomic_load(&g->frames_silenced));
 	cJSON_AddNumberToObject(o, "media_calls", (double)atomic_load(&g->media_calls));
 	cJSON_AddNumberToObject(o, "media_us_total", (double)atomic_load(&g->media_us_total));
 	cJSON_AddNumberToObject(o, "media_us_max", (double)atomic_load(&g->media_us_max));

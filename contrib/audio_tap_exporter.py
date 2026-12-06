@@ -19,6 +19,7 @@ MAX_BODY = 65536
 # Only these fields are exported: stats field -> (type, help). Others, such as a probe build's, are ignored.
 FIELDS = {
     "active_taps": ("gauge", "Taps running now."),
+    "connected_taps": ("gauge", "Taps whose state is connected."),
     "network_thread_dead": ("gauge", "1 if the network thread failed. Unload and load the module."),
     "taps_started": ("counter", "Taps started."),
     "taps_refused": ("counter", "Tap starts refused."),
@@ -26,6 +27,7 @@ FIELDS = {
     "frames_dropped": ("counter", "Audio frames lost."),
     "bytes_sent": ("counter", "Bytes sent."),
     "reconnects": ("counter", "Reconnects."),
+    "disconnects": ("counter", "Open connections lost."),
     "connect_failures": ("counter", "Connection attempts that failed."),
     "ping_timeouts": ("counter", "Ping timeouts."),
     "server_stops": ("counter", "Stops asked for by a receiver."),
@@ -36,6 +38,9 @@ FIELDS = {
     "events_dropped": ("counter", "DTMF and hold events lost."),
     "dtmf_suppressed": ("counter", "DTMF events that arrived while paused."),
     "format_errors": ("counter", "Packets the media thread could not convert."),
+    "mutes_applied": ("counter", "Conference mutes or holds applied to a tap."),
+    "unmutes_applied": ("counter", "Conference unmutes applied to a tap."),
+    "frames_silenced": ("counter", "Audio frames whose caller audio was silenced."),
     "media_calls": ("counter", "Media callback calls."),
     "media_us_total": ("counter", "Microseconds spent in the media callback."),
     "media_us_max": ("gauge", "Longest media callback in microseconds."),
