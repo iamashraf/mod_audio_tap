@@ -224,21 +224,16 @@ static void copy_reason(char *out, size_t outlen, const char *in)
 	if (outlen) { out[o] = '\0'; }
 }
 
+/* in[len] must be NUL: tap_rx_add leaves its buffer so. A NUL inside the message makes it invalid. */
 tap_srv_t tap_srv_parse(const char *in, size_t len, size_t max_len, char *reason, size_t reason_len)
 {
 	const cJSON *item, *type = NULL, *why = NULL;
 	tap_srv_t result = TAP_SRV_INVALID;
 	cJSON *obj;
-	char *text;
 
 	if (reason_len) { reason[0] = '\0'; }
 	if (!in || len > max_len || len == SIZE_MAX) { return TAP_SRV_INVALID; }
-	text = malloc(len + 1);
-	if (!text) { return TAP_SRV_INVALID; }
-	memcpy(text, in, len);
-	text[len] = '\0';
-	obj = tap_json_object(text, len);
-	free(text);
+	obj = tap_json_object(in, len);
 	if (!obj) { return TAP_SRV_INVALID; }
 	cJSON_ArrayForEach(item, obj)
 	{

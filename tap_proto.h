@@ -48,7 +48,7 @@ char *tap_msg_stop(const char *reason, uint64_t frames_sent, uint64_t frames_dro
 char *tap_json_print(cJSON *o, int want);
 
 typedef enum { TAP_SRV_INVALID = -1, TAP_SRV_STOP = 0, TAP_SRV_OTHER = 1 } tap_srv_t;
-/* in need not be NUL-terminated. Rejects len > max_len, embedded NUL, non-object,
+/* in[len] must be NUL, and the call does not copy in. Rejects len > max_len, embedded NUL, non-object,
  * missing or non-string "type", and non-string "reason" on stop. */
 tap_srv_t tap_srv_parse(const char *in, size_t len, size_t max_len, char *reason, size_t reason_len);
 #endif

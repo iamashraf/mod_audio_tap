@@ -38,11 +38,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 	tap_start_t s = {0};
 
 	assert(reason && text);
-	if (tap_srv_parse((const char *)data, len, 65536, reason, reason_len) != TAP_SRV_INVALID) { assert(len > 0); }
-	assert(!reason_len || strlen(reason) < reason_len);
-
 	memcpy(text, data, len);
 	text[len] = '\0';
+	if (tap_srv_parse(text, len, 65536, reason, reason_len) != TAP_SRV_INVALID) { assert(len > 0); }
+	assert(!reason_len || strlen(reason) < reason_len);
 	s.tap = s.call_uuid = s.sip_call_id = s.caller = s.callee = s.started_at = text;
 	s.layout[0] = "caller";
 	s.layout[1] = "agent";

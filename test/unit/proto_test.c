@@ -150,12 +150,12 @@ static void test_event_stop(void)
 static tap_srv_t srv(const char *in, char *reason, size_t n)
 {
 	size_t len = strlen(in);
-	/* No NUL after the input, so ASan catches a parser that expects one. */
-	char *copy = malloc(len ? len : 1);
+	/* Exactly len + 1 bytes, as tap_rx_add leaves them, so ASan catches a read past the NUL. */
+	char *copy = malloc(len + 1);
 	tap_srv_t r;
 
 	assert(copy);
-	memcpy(copy, in, len);
+	memcpy(copy, in, len + 1);
 	r = tap_srv_parse(copy, len, 65536, reason, n);
 	free(copy);
 	return r;
