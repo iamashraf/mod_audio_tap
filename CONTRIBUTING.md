@@ -20,10 +20,11 @@ You need podman and make, because every check runs in a container. Building the 
 
 ## Checks to run
 
-Run these before you send a change.
+Run these before you send a change. Before a merge, run every gate with `make verify`.
 
 | Command | What it checks |
 |---|---|
+| `make verify` | Every gate, stopping at the first failure: `base`, `unit`, `lint`, `receiver-test`, `integration`, `helgrind`, `valgrind`, `asan`, `fuzz` and `trivy`. Takes over an hour at the default `FUZZ_TIME`; `make verify FUZZ_TIME=60` is shorter. `trivy` needs the network. |
 | `make check` | `make unit`, `make lint` and `make integration` in turn. |
 | `make unit` | Unit tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer, against both system cJSON and FreeSWITCH's copy. |
 | `make lint` | clang-format, clang-tidy, cppcheck, gcc warnings, shellcheck, banned calls and wall clock reads. Needs the base image (`make base`). |
@@ -38,8 +39,9 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 | Command | What it checks |
 |---|---|
 | `make fuzz` | libFuzzer on the header, options and server message parsers and the fragment reassembly. `FUZZ_TIME` seconds per target (600 by default). |
-| `make valgrind` | FreeSWITCH under memcheck through the module's paths, including a SIP hold and a failed service thread. Fails on any report that involves the module, unless a rule in `test/integration/vg_gate.py` names it as known. |
+| `make valgrind` | FreeSWITCH under memcheck through the module's paths, including a SIP hold, a failed service thread, bad receivers and a stop against hangup race. Fails on any invalid read, write or free and any mismatched free, whatever code it is in. Also fails on any other report that involves the module, unless a rule in `test/integration/vg_gate.py` names it as known. |
 | `make helgrind` | The same run and gate under helgrind. A new known report needs its own narrow rule with the reason. |
+| `make asan` | The integration suite against a module built with AddressSanitizer and UndefinedBehaviorSanitizer. The first report stops FreeSWITCH. No leak check: memcheck does that. |
 | `make probe` | Where the media callback's time goes, in a test build. |
 | `make adns-check` | libwebsockets async DNS under memcheck. Kept to show why it stays off. |
 | `make trivy` | Fixable HIGH and CRITICAL vulnerabilities in the runtime image. |

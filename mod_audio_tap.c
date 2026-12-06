@@ -578,7 +578,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 				(void)snprintf(err, errlen, "invalid audio_tap_bearer");
 				goto refused;
 			}
-			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%s", var_bearer);
+			(void)snprintf(opt.bearer, sizeof(opt.bearer), "%.*s", TAP_BEARER_MAX, var_bearer);
 		} else if (!zstr(switch_channel_get_variable(channel, "audio_tap_bearer"))) {
 			/* A global or scope variable is never sent, and does not refuse the start. */
 			global_bearer = 1;

@@ -17,6 +17,9 @@
 - A test receiver, `test/receiver.py`.
 - A Prometheus exporter for `audio_tap stats`, `contrib/audio_tap_exporter.py` ([docs/REFERENCE.md](docs/REFERENCE.md#metrics)).
 - `make check` runs the unit tests, lint and the integration test. Lint includes shellcheck.
+- `make asan` runs the integration test against an AddressSanitizer and UndefinedBehaviorSanitizer build.
+- `make verify` runs every gate in turn and stops at the first failure.
+- The `make valgrind` gate also fails on any invalid read, write or free and any mismatched free, even outside the module. Memcheck tracks where uninitialised values come from, on an `-O1` build. The run also covers bad receivers, reconnects and a stop against hangup race.
 - SPDX licence lines in the build files and test scripts, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - `max-taps` defaults to 200, the most taps measured in real time ([docs/LIMITS.md](docs/LIMITS.md#capacity)).
 - `make valgrind` and `make helgrind` fail on any report that involves the module and is not a known one. Each known report has a rule with its reason in `test/integration/vg_gate.py`.

@@ -2,6 +2,7 @@
 """Drives FreeSWITCH running under valgrind through the module's paths once, then shuts it down so valgrind
 writes its report. No timing checks: valgrind slows everything down many times."""
 import sys
+import threading
 import time
 
 import esl
@@ -47,6 +48,53 @@ def dead_thread(fs, rx):
     time.sleep(5)
 
 
+def network_faults(fs, ev):
+    """Error and race paths against bad receivers. ev.wait timeouts are long: valgrind is slow."""
+    slow = 120
+    # a long ping timeout, so a slow run does not drop the connection while a server's messages are read
+    assert tm.configure(fs, ping_interval_s=5, ping_timeout_s=60) == "+OK"
+    hostile, flood = tm.odd("hostile"), tm.odd("flood")
+    for server, count in ((hostile, 2), (flood, 100)):
+        uuid = tm.call(fs)
+        assert tm.start(fs, uuid, tm.wss(server.port)) == "+OK"
+        tm.wait_for(lambda: tm.status(fs, uuid)["server_messages"] >= count, slow, what="server messages")
+        time.sleep(3)
+        tm.hangup(fs, uuid)
+        ev.wait("stopped", uuid, timeout=slow)
+        server.stop()
+    assert tm.configure(fs) == "+OK"
+    for name, args, events in (("vg-drop", ("--drop-after", "50"), ("disconnect", "reconnect")),
+                               ("vg-nopong", ("--no-pong-after", "10"), ("disconnect", "reconnect")),
+                               ("vg-mtls", ("--client-ca", str(tm.PKI / "ca.crt")), ("connect_failed",))):
+        before = tm.stats(fs)["ping_timeouts"]
+        rx = tm.receiver(name, *args)
+        uuid = tm.call(fs)
+        assert tm.start(fs, uuid, tm.wss(rx.port)) == "+OK"
+        for event in events:
+            ev.wait(event, uuid, timeout=slow)
+        if name == "vg-nopong":
+            assert tm.stats(fs)["ping_timeouts"] > before
+        tm.hangup(fs, uuid)
+        ev.wait("stopped", uuid, timeout=slow)
+        rx.stop()
+    # Stop and hangup at the same moment. Stop stays on the connection that started the tap: from another one,
+    # helgrind reports FreeSWITCH's own locks as taken on one thread and released on another.
+    rx = tm.receiver("vg-race")
+    other = esl.Connection((tm.IT / "esl.pw").read_text().strip())
+    for _ in range(5):
+        uuid = tm.call(fs)
+        assert tm.start(fs, uuid, tm.wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid, timeout=slow)
+        t = threading.Thread(target=tm.hangup, args=(other, uuid))
+        t.start()
+        fs.api(f"audio_tap {uuid} stop")
+        t.join()
+        ev.wait("stopped", uuid, timeout=slow)
+    other.close()
+    tm.no_taps(fs, slow)
+    rx.stop()
+
+
 def run(fs):
     tm.write_tone(tm.AGENT_TONE, 1000, 120)
     rx = tm.cred_receiver("vg", *tm.tls_receiver_args())  # its taps send the config cred as HTTP Basic
@@ -89,6 +137,7 @@ def run(fs):
     time.sleep(3)
     sip_hold(fs)
     dead_thread(fs, rx)
+    network_faults(fs, esl.Listener((tm.IT / "esl.pw").read_text().strip()))
     print("steps:", steps)
     for r in (rx, stopper):
         print("receiver:", {k: v for k, v in r.stop().items() if k != "connections"})
