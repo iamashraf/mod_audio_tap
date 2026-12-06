@@ -117,6 +117,38 @@ CODEC_ORDER = (ORDER
                + stack("Required order was established by acquisition of lock at 0x1",
                        "mutex_lock_WRK hg_intercepts.c 944", "sofia_receive_message mod_sofia.c 1417")
                + stack(" followed by a later acquisition of lock at 0x2", *CODEC))
+# real (m3): codec_write then sofia_mutex inside one hard mute, with no 'established by' block
+SOFIA_PAIR = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", *SOFIA)
+              + stack(" followed by a later acquisition of lock at 0x1", "mutex_lock_WRK hg_intercepts.c 944",
+                      "sofia_receive_message mod_sofia.c 1605", *BUG_ADD))
+# synthetic: the second lock is taken by the module
+SOFIA_PAIR_OURS = SOFIA_PAIR.replace("sofia_receive_message (mod_sofia.c:1605)", "tap_reg_add (tap_reg.c:60)")
+# real (m3): read_frame's bug lock then the bug codec copy, against originate's codec read lock then bug add
+WRLOCK = "pthread_rwlock_wrlock_WRK hg_intercepts.c 2397"
+READ_FRAME = ("switch_core_session_read_frame switch_core_io.c 441", "conference_loop_input conference_loop.c 849")
+BUG_CODEC = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", WRLOCK, *READ_FRAME)
+             + stack(" followed by a later acquisition of lock at 0x1", *CODEC,
+                     "switch_core_codec_copy switch_core_codec.c 651", *READ_FRAME)
+             + stack("Required order was established by acquisition of lock at 0x1", *CODEC,
+                     "tech_init mod_loopback.c 169", "switch_ivr_originate switch_ivr_originate.c 3054")
+             + stack(" followed by a later acquisition of lock at 0x2", WRLOCK,
+                     "switch_core_media_bug_add switch_core_media_bug.c 977", "start_tap mod_audio_tap.c 782"))
+# synthetic: the module write-locks the bug lock itself
+BUG_CODEC_OURS = BUG_CODEC.replace("switch_core_media_bug_add (switch_core_media_bug.c:977)",
+                                   "start_tap (mod_audio_tap.c:781)")
+# real (m3): loopback's b leg tryrdlock, against tap start's conference json_list
+LOOPBACK = (TRY, "switch_core_session_read_lock switch_core_rwlock.c 88", "channel_on_init mod_loopback.c 262")
+JLIST = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", *LOOPBACK)
+         + stack(" followed by a later acquisition of lock at 0x1", "mutex_lock_WRK hg_intercepts.c 944",
+                 "conference_jlist mod_conference.c 1413", "switch_api_execute switch_loadable_module.c 3154",
+                 "seeded_mute_state mod_audio_tap.c 94")
+         + stack("Required order was established by acquisition of lock at 0x1", "mutex_lock_WRK hg_intercepts.c 944",
+                 "conference_member_itterator conference_member.c 1696")
+         + stack(" followed by a later acquisition of lock at 0x2", *LOOPBACK))
+# synthetic: the module takes the conference mutex itself
+JLIST_OURS = JLIST.replace("conference_jlist (mod_conference.c:1413)", "seeded_mute_state (mod_audio_tap.c:93)")
+
+
 def invalid(head, thread=""):
     """A memory error with no module frame anywhere."""
     return thread + stack(head, "memcpy vg_replace_strmem.c 1", "switch_buffer_write switch_buffer.c 300") + "==1== \n"
@@ -214,6 +246,13 @@ CASES = [
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
     ("SIP session lock order that waits fails", HELGRIND + SESSION_ORDER.replace("tryrdlock", "rdlock") + SEP + END, 1),
     ("SIP codec lock order passes", HELGRIND + CODEC_ORDER + SEP + END, 0),
+    ("SIP codec_write then sofia_mutex passes", HELGRIND + SOFIA_PAIR + SEP + END, 0),
+    ("SIP pair with the module's own lock fails", HELGRIND + SOFIA_PAIR_OURS + SEP + END, 1),
+    ("bug lock after originate codec lock passes", HELGRIND + BUG_CODEC + SEP + END, 0),
+    ("bug lock taken by the module fails", HELGRIND + BUG_CODEC_OURS + SEP + END, 1),
+    ("loopback tryrdlock against conference list passes", HELGRIND + JLIST + SEP + END, 0),
+    ("conference mutex taken by the module fails", HELGRIND + JLIST_OURS + SEP + END, 1),
+    ("loopback rdlock against conference list fails", HELGRIND + JLIST.replace("tryrdlock", "rdlock") + SEP + END, 1),
     ("kept pool passes", MEMCHECK + KEPT_POOL + END, 0),
     ("planted leak fails", MEMCHECK + KEPT_POOL + LEAK + END, 1),
     ("free by the module, read by FreeSWITCH fails", MEMCHECK + UAF + END, 1),

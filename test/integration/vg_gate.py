@@ -172,6 +172,44 @@ def sip_codec_lock(r):
                 and not any(f.ours for f in s[0] + s[2] + s[3]))
 
 
+def sofia_codec_write_first(r):
+    """Two stacks only: helgrind found no direct acquisition for the required order."""
+    if "lock order" not in r.head or any(d.startswith("Required order") for d, _ in r.causes):
+        return False
+    stacks = [f for _, f in r.causes]
+    callers = [lock_caller(s) for s in stacks]
+    return (len(stacks) == 2 and all("mutex_lock" in s[0].fn for s in stacks)
+            and all(c is not None and c.fn == "sofia_receive_message" for c in callers)
+            and [c.line for c in callers] == [1604, 1605]
+            and all(has(s, "switch_core_media_hard_mute", "switch_core_media_bug_add")
+                    and only_calls(s, "switch_core_media_bug_add") for s in stacks))
+
+
+def bug_lock_after_originate_codec(r):
+    s = four_stacks(r)
+    return bool(s and "wrlock" in s[0][0].fn
+                and getattr(lock_caller(s[0]), "fn", None) == "switch_core_session_read_frame"
+                and "rdlock" in s[1][0].fn
+                and has(s[1], "switch_loadable_module_get_codec_interface", "switch_core_session_read_frame")
+                and "rdlock" in s[2][0].fn
+                and has(s[2], "switch_loadable_module_get_codec_interface", "switch_ivr_originate")
+                and "wrlock" in s[3][0].fn
+                and getattr(lock_caller(s[3]), "fn", None) == "switch_core_media_bug_add"
+                and only_calls(s[3], "switch_core_media_bug_add")
+                and not any(f.ours for f in s[0] + s[1] + s[2]))
+
+
+def loopback_init_vs_conference_list(r):
+    s = four_stacks(r)
+    return bool(s and try_lock(s[0]) and try_lock(s[3])
+                and all(has(x, "switch_core_session_read_lock", "channel_on_init") for x in (s[0], s[3]))
+                and "mutex_lock" in s[1][0].fn and getattr(lock_caller(s[1]), "fn", None) == "conference_jlist"
+                and only_calls(s[1], "switch_api_execute")
+                and "mutex_lock" in s[2][0].fn
+                and getattr(lock_caller(s[2]), "fn", None) == "conference_member_itterator"
+                and not any(f.ours for f in s[0] + s[2] + s[3]))
+
+
 def module_try_lock(r):
     """Every acquisition with a module frame is module_lock's tryrdlock; every other one is FreeSWITCH's own
     interface read lock (PROTECT_INTERFACE in switch_loadable_module_get_*_interface)."""
@@ -290,6 +328,28 @@ KNOWN = [
      "originate's read lock is released on another thread, so helgrind still counts it as held when "
      "switch_core_media_bug_add reaches mod_sofia's mutex.",
      lambda r, src: sip_codec_lock(r)),
+    ("sofia-codec-write-then-sofia-mutex",
+     "sofia_receive_message takes the session's codec_write_mutex, then tech_pvt->sofia_mutex (mod_sofia.c "
+     "1604-1605). Every mod_sofia site that takes both takes codec_write first (1416, 1604, 1642, 2486). "
+     "Helgrind prints no 'established by' block: it implies the reverse order through some other lock, which "
+     "is not identified. Here the message is the hard mute that switch_core_media_bug_add sends; stock bug "
+     "users (uuid_record, displace) and mod_conference's hard mute send the same one.",
+     lambda r, src: sofia_codec_write_first(r)),
+    ("bug-lock-after-originate-codec",
+     "The originate read lock again (see originate-read-lock), here on the loopback leg's codec interface or "
+     "its module (mod_loopback.c tech_init): helgrind still counts it held when the same event socket thread "
+     "later write-locks a session's bug_rwlock in switch_core_media_bug_add. The other order is the session "
+     "thread's read_frame copying the bug codec under bug_rwlock (switch_core_io.c 441, 450). The codec "
+     "interface side is only read-locked; its only writers are unload's trywrlock and trywrlock_timeout, which "
+     "never wait, so no cycle can block.",
+     lambda r, src: bug_lock_after_originate_codec(r)),
+    ("loopback-init-vs-conference-list",
+     "mod_loopback's channel_on_init read-locks the new b leg with tryrdlock (mod_loopback.c 262), which "
+     "gives up instead of waiting. The other lock is a conference's member_mutex (mod_conference.c 3723), "
+     "taken by conference_jlist (1413) for the json_list query that tap start sends (seeded_mute_state) and "
+     "by conference_member_itterator. conference_jlist takes no session lock under member_mutex. Helgrind "
+     "shows the session lock at its latest acquisition, in channel_on_init.",
+     lambda r, src: loopback_init_vs_conference_list(r)),
     ("module-try-read-lock",
      "The service thread holds a read lock on the module while taps exist (tap_ws.c module_lock) and takes it "
      "with tryrdlock, which never waits. The other side is FreeSWITCH's PROTECT_INTERFACE read lock on an API "

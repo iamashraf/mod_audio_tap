@@ -72,6 +72,15 @@ mute-probe: image
 		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
 		cc -shared -fPIC -O2 -Wall -Werror -o /out/mod_muteprobe.so /src/mod_muteprobe.c $$(pkg-config --cflags freeswitch)'
 
+# Test only: widens mod_sofia's codec write then sofia_mutex window. Preloaded for `make stress` only.
+CODEC_SLOW := $(CURDIR)/build/it/codec_write_slow.so
+
+codec-slow: image
+	mkdir -p build/it
+	$(PODMAN) run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
+		cc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/codec_write_slow.so /src/codec_write_slow.c -ldl'
+
 integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
 integration: IT_PROBE_MOUNT = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
 integration: image it-setup lws-fail mute-probe
@@ -84,11 +93,13 @@ integration: image it-setup lws-fail mute-probe
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) $(IT_TESTS); \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
-.PHONY: it-image it-setup lws-fail mute-probe integration
+.PHONY: it-image it-setup lws-fail mute-probe codec-slow integration
 
 # The thread pairs behind the helgrind reports, driven at the same moment many times (test_stress.py).
-stress:
-	$(MAKE) --no-print-directory integration IT_TESTS=test_stress.py PYTEST_IT=-s
+stress: codec-slow
+	$(MAKE) --no-print-directory integration IT_TESTS=test_stress.py PYTEST_IT=-s \
+		IT_PRELOAD="-v $(LWS_FAIL):/lws_fail.so:ro -v $(CODEC_SLOW):/codec_write_slow.so:ro \
+		-e LD_PRELOAD=/lws_fail.so:/codec_write_slow.so"
 
 .PHONY: stress
 

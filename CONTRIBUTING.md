@@ -48,6 +48,14 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 | `make load` | Steady tapped and untapped calls at the levels in `LOAD_CASES`, and a receiver restart. Results go to `build/load/`. |
 | `make integration IT_SOAK=<n>` | Adds a soak test of `n` start, stop and reconnect cycles. |
 
+### What helgrind proves
+
+- It sees only code that ran. A path the tests never reach has no report, good or bad.
+- Timing changes the reports. Two runs of the same code can show different lock orders and races.
+- A lock order report inside FreeSWITCH may be a false alarm. Helgrind cannot see that a try lock never waits, or that FreeSWITCH releases a read lock on another thread.
+- Each rule in `vg_gate.py` is justified by reading the FreeSWITCH source, cited in its comment. `make stress` drives the same thread pairs for real and fails on a hang.
+- The gate always fails a report with a module frame that no rule covers.
+
 ## Code rules
 
 - Follow the FreeSWITCH style, as `.clang-format` sets it.

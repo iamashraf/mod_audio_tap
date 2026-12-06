@@ -246,3 +246,75 @@ def test_hold_against_start(request, sofia, ev, other):
     hangup(sofia, a)
     no_taps(sofia, 60)
     clean(rx.stop())
+
+
+STALL_S = 10  # the API must answer within this while the window is open
+
+
+def test_slow_codec_write_hold_start_hangup(request, sofia, ev, other, password):
+    """codec_write_slow.so holds each API thread's codec write lock 200 ms before mod_sofia takes sofia_mutex
+    (mod_sofia.c 1604-1605). SIP hold and unhold (real re-INVITEs), tap starts and stops on both legs, and a
+    hangup run together on each call, while a watchdog on its own connection times status and uuid_dump. A
+    lock cycle through that window would stall the API: helgrind's sofia-codec-write-then-sofia-mutex report."""
+    rx = receiver("stress-slow-codec")
+    flag, hits = t.OUT / "slow-codec-write", t.OUT / "slow-codec-write.hits"
+    hits.unlink(missing_ok=True)
+    watch, done, worst, failed = esl.Connection(password, timeout=STALL_S), threading.Event(), [0.0], []
+    target = [None]
+
+    def watchdog():
+        try:
+            while not done.is_set():
+                began = time.monotonic()
+                assert "UP" in watch.api("status", timeout=STALL_S)
+                if target[0]:
+                    watch.api(f"uuid_dump {target[0]}", timeout=STALL_S)
+                worst[0] = max(worst[0], time.monotonic() - began)
+                time.sleep(0.05)
+        except Exception as e:  # a socket timeout here is the stall this test looks for
+            failed.append(repr(e))
+
+    dog = threading.Thread(target=watchdog, daemon=True)
+    flag.touch()
+    dog.start()
+    try:
+        for i in range(10):
+            a, b = t.sip_call(sofia)
+            target[0] = a
+
+            def hold():
+                for j in range(6):
+                    sofia.api(f"uuid_hold {'off ' if j % 2 else ''}{a}")
+
+            def taps():
+                for k, leg in enumerate((a, b, a, b)):
+                    start(other, leg, wss(rx.port), {"name": f"s{i}{k}"})
+                    other.api(f"audio_tap {leg} stop s{i}{k}")
+
+            def kill():
+                time.sleep(0.4 + 0.2 * (i % 5))
+                killer = esl.Connection(password, timeout=ROUND_S)
+                hangup(killer, a)
+                killer.close()
+
+            threads = [threading.Thread(target=f, daemon=True) for f in (hold, taps, kill)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join(ROUND_S)
+            assert not any(th.is_alive() for th in threads), "a round did not finish: deadlock or hang"
+            assert not failed, f"the API stalled: {failed}"
+            hangup(sofia, b)
+            note(request, True, "round")
+    finally:
+        flag.unlink(missing_ok=True)
+        done.set()
+        dog.join(STALL_S * 2)
+        watch.close()
+    assert not dog.is_alive() and not failed, f"the API stalled: {failed}"
+    n = len(hits.read_text().splitlines()) if hits.exists() else 0
+    assert n > 0, "codec_write_slow.so never slept: not preloaded, or mod_sofia took no codec write lock"
+    assert worst[0] < STALL_S, worst[0]
+    SEEN[request.node.name][f"slowed={n} worst_api_s={worst[0]:.2f}"] += 1
+    no_taps(sofia, 60)
+    clean(rx.stop())
