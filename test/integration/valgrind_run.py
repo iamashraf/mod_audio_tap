@@ -101,17 +101,16 @@ def network_faults(fs, ev):
         tm.hangup(fs, uuid)
         ev.wait("stopped", uuid, timeout=slow)
         rx.stop()
-    # Stop and hangup at the same moment. Stop stays on the connection that started the tap: from another one,
-    # helgrind reports FreeSWITCH's own locks as taken on one thread and released on another.
+    # Stop from a second connection while the first hangs up, at the same moment.
     rx = tm.receiver("vg-race")
     other = esl.Connection((tm.IT / "esl.pw").read_text().strip())
     for _ in range(5):
         uuid = tm.call(fs)
         assert tm.start(fs, uuid, tm.wss(rx.port)) == "+OK"
         ev.wait("connect", uuid, timeout=slow)
-        t = threading.Thread(target=tm.hangup, args=(other, uuid))
+        t = threading.Thread(target=other.api, args=(f"audio_tap {uuid} stop",))
         t.start()
-        fs.api(f"audio_tap {uuid} stop")
+        tm.hangup(fs, uuid)
         t.join()
         ev.wait("stopped", uuid, timeout=slow)
     other.close()

@@ -146,6 +146,69 @@ def line_race(a, b):
         "This conflicts with a previous write of size 4 by thread #2", f"two tap_x.c {b}") + SEP + END
 
 
+# real (m2 helgrind run): the session thread reads its flags word while a stop removes the bug on the API thread
+SESSION_ALLOC = stack(" Address 0xdb1c260 is 80 bytes inside a block of size 36,864 alloc'd",
+                      "malloc vg_replace_malloc.c 446",
+                      "switch_core_session_request_uuid switch_core_session.c 2448")
+FLAGS = (SEP + stack("Possible data race during read of size 4 at 0xDB1C260 by thread #55",
+                     "switch_core_session_running switch_core_session.c 1505",
+                     "switch_channel_perform_hangup switch_channel.c 3443")
+         + stack("This conflicts with a previous write of size 4 by thread #20",
+                 "switch_core_media_bug_remove switch_core_media_bug.c 1380", "remove_bug mod_audio_tap.c 517")
+         + SESSION_ALLOC)
+# synthetic: the same word written by the module itself
+FLAGS_OURS = FLAGS.replace("switch_core_media_bug_remove (switch_core_media_bug.c:1380)", "remove_bug (mod_audio_tap.c:515)")
+
+# real (stop from a second event socket): the service thread's module tryrdlock against an API call's read locks
+API_LOCK = ("pthread_rwlock_rdlock_WRK hg_intercepts.c 2483",
+            "switch_loadable_module_get_api_interface switch_loadable_module.c 2773",
+            "switch_api_execute switch_loadable_module.c 3153")
+MODULE_TRY = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", TRY,
+                            "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81", "module_lock tap_ws.c 1362",
+                            "tick tap_ws.c 1385")
+              + stack(" followed by a later acquisition of lock at 0x1", *API_LOCK))
+# synthetic: the module waits for the lock instead
+MODULE_WAIT = MODULE_TRY.replace("pthread_rwlock_tryrdlock_WRK", "pthread_rwlock_rdlock_WRK")
+# real: the API interface read lock, then the stop's locate
+API_LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", *API_LOCK)
+              + stack(" followed by a later acquisition of lock at 0x1", "mutex_lock_WRK hg_intercepts.c 944",
+                      "switch_core_session_perform_locate switch_core_session.c 126", "remove_bug mod_audio_tap.c 515",
+                      "request_stop mod_audio_tap.c 529"))
+# synthetic: the later lock is the module's own
+API_OURS = API_LOCATE.replace("switch_core_session_perform_locate (switch_core_session.c:126)",
+                              "tap_reg_add (tap_reg.c:60)")
+
+# real: the module read lock (shown at the service thread's tryrdlock), then the stop's locate
+MODULE_LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", TRY,
+                               "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81", "module_lock tap_ws.c 1362")
+                 + stack(" followed by a later acquisition of lock at 0x1", TRY,
+                         "switch_core_session_read_lock switch_core_rwlock.c 88",
+                         "switch_core_session_perform_locate switch_core_session.c 135", "remove_bug mod_audio_tap.c 515"))
+# real: the bug codec's interface lock released by the thread that removes the last bug
+UNLOCK = SEP + """==1== Thread #55 unlocked lock at 0x7A24098 currently held by thread #42
+==1==    at 0x48945B4: pthread_rwlock_unlock_WRK (hg_intercepts.c:2910)
+==1==    by 0x494EDDF: switch_core_codec_destroy (switch_core_codec.c:964)
+==1==    by 0x495F7F7: switch_core_media_bug_remove (switch_core_media_bug.c:1366)
+==1==    by 0x99364D3: remove_bug (mod_audio_tap.c:517)
+==1==
+==1==  Lock at 0x7A24098 was first observed
+==1==    at 0x4891BA4: pthread_rwlock_init_WRK (hg_intercepts.c:2251)
+==1==    by 0x4A6CF1B: fspr_thread_rwlock_create (thread_rwlock.c:49)
+==1==    by 0x49D2E2B: switch_loadable_module_create_interface (switch_loadable_module.c:3263)
+==1==    by 0x49A9E43: core_pcm_load (switch_pcm.c:424)
+==1==
+"""
+# synthetic: the module unlocks a lock it does not hold
+UNLOCK_OURS = UNLOCK.replace("switch_core_codec_destroy (switch_core_codec.c:964)", "remove_bug (mod_audio_tap.c:516)")
+
+# real: locate's own hash mutex, then its session tryrdlock
+LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", "mutex_lock_WRK hg_intercepts.c 944",
+                        "switch_core_session_perform_locate switch_core_session.c 126", "remove_bug mod_audio_tap.c 515")
+          + stack(" followed by a later acquisition of lock at 0x1", TRY,
+                  "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81",
+                  "switch_core_session_read_lock switch_core_rwlock.c 88",
+                  "switch_core_session_perform_locate switch_core_session.c 135", "remove_bug mod_audio_tap.c 515"))
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -172,6 +235,18 @@ CASES = [
     ("wake_next handoff passes", line_race(4, 5), 0),
     ("wake_next line with a second access fails", line_race(11, 5), 1),
     ("wake_next line with another member fails", line_race(12, 5), 1),
+    ("session flags word on the session thread passes", HELGRIND + FLAGS + SEP + END, 0),
+    ("session flags word written by the module fails", HELGRIND + FLAGS_OURS + SEP + END, 1),
+    ("module tryrdlock against an API read lock passes", HELGRIND + MODULE_TRY + SEP + END, 0),
+    ("module rdlock against an API read lock fails", HELGRIND + MODULE_WAIT + SEP + END, 1),
+    ("API read lock then locate passes", HELGRIND + API_LOCATE + SEP + END, 0),
+    ("API read lock then a module lock fails", HELGRIND + API_OURS + SEP + END, 1),
+    ("module read lock then locate passes", HELGRIND + MODULE_LOCATE + SEP + END, 0),
+    ("codec interface unlocked by the bug remover passes", HELGRIND + UNLOCK + SEP + END, 0),
+    ("lock unlocked by the module fails", HELGRIND + UNLOCK_OURS + SEP + END, 1),
+    ("locate's hash mutex then session tryrdlock passes", HELGRIND + LOCATE + SEP + END, 0),
+    ("locate's hash mutex then a waiting session lock fails",
+     HELGRIND + LOCATE.replace("tryrdlock", "rdlock") + SEP + END, 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]
