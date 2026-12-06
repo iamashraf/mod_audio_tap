@@ -36,6 +36,7 @@
 	"ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
 /* server_message events per tap and second; the rest are counted and dropped */
 #define TAP_SERVER_EVENTS_PER_S 20
+#define TAP_SERVER_EVENTS_TOTAL_PER_S 500 /* all taps: they share FreeSWITCH's event queues */
 
 _Static_assert(TAP_HDR_LEN + 48000 / 50 * 2 * 2 <= SCRATCH - LWS_PRE, "the largest audio frame fits");
 _Static_assert(TAP_OPTIONS_MAX + 4 * TAP_TEXT_MAX + 1024 <= SCRATCH - LWS_PRE, "the largest start fits");
@@ -71,6 +72,7 @@ static struct {
 	tap_conf_t *reload_conf;
 	reload_t reload;
 	char reload_err[128];
+	tap_window_t msg_rate; /* service thread only */
 } ws;
 
 /* A lookup. Listed in dns.queue (waiting) or dns.done (answered) under dns.mutex; while a resolver works on it,
@@ -843,6 +845,8 @@ static void established(tap_t *t, struct lws *wsi)
 
 	t->wsi = wsi;
 	t->established_once = 1;
+	t->rx.len = 0; /* part of a message from the last connection */
+	t->rx.refused = 0;
 	t->naddr = t->addr_next = 0; /* a reconnect looks the name up again */
 	t->failures = 0;
 	t->network_logged = t->refused_logged = 0;
@@ -1127,8 +1131,9 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 		break;
 	case TAP_SRV_OTHER:
 		TAP_COUNT(t, server_messages, 1);
-		/* Server messages are passed on, never acted on, and capped per tap. */
-		if (tap_rate_allow(&t->msg_rate, now_ms(), TAP_SERVER_EVENTS_PER_S)) {
+		/* Server messages are passed on, never acted on, and capped per tap and in total. */
+		if (tap_rate_allow(&t->msg_rate, now_ms(), TAP_SERVER_EVENTS_PER_S) &&
+			tap_rate_allow(&ws.msg_rate, now_ms(), TAP_SERVER_EVENTS_TOTAL_PER_S)) {
 			tap_fire(t, "server_message", msg);
 		} else {
 			TAP_COUNT(t, server_events_dropped, 1);
@@ -1506,6 +1511,9 @@ switch_status_t tap_ws_start(const tap_conf_t *conf)
 	if (!ws.ctx) {
 		(void)snprintf(err, sizeof(err), "cannot create the lws context");
 	} else if (!(ws.vhosts = vhost_new(conf, err, sizeof(err)))) {
+	} else if (lws_service(ws.ctx, -1) < 0) {
+		/* Non-blocking. Finishes lws protocol init before other threads can call lws_cancel_service. */
+		(void)snprintf(err, sizeof(err), "cannot initialise the lws context");
 	} else if (dns_start()) {
 		(void)snprintf(err, sizeof(err), "cannot start the resolver threads");
 	} else {

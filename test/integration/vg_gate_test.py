@@ -82,7 +82,46 @@ ORIGINATE = SEP + """==1== Thread #16: lock order "0x73A33F0 before 0x7B3EA30" v
 ORIGINATE_OURS = ORIGINATE.replace("switch_core_session_perform_locate (switch_core_session.c:126)",
                                    "tap_reg_add (tap_reg.c:60)")
 
+def stack(desc, *frames):
+    """desc, then frames given as "function file line", innermost first."""
+    out = [f"==1== {desc}"]
+    for i, frame in enumerate(frames):
+        fn, file, line = frame.split()
+        out.append(f"==1==    {'by' if i else 'at'} 0x{i + 1:07X}: {fn} ({file}:{line})")
+    return "\n".join(out) + "\n==1==\n"
+
+
+BUG_ADD = ("switch_core_media_hard_mute switch_core_media.c 12402",
+           "switch_core_media_bug_add switch_core_media_bug.c 1021", "start_tap mod_audio_tap.c 693")
+SOFIA = ("mutex_lock_WRK hg_intercepts.c 944", "sofia_receive_message mod_sofia.c 1604") + BUG_ADD
+READ_RTP = stack("This conflicts with a previous write of size 4 by thread #18",
+                 "reset_jitter_seq switch_rtp.c 1727", "switch_rtp_zerocopy_read_frame switch_rtp.c 8671")
+RTP_FLUSH = SEP + stack("Possible data race during write of size 4 at 0x9930068 by thread #16",
+                        "rtp_flush_read_buffer switch_rtp.c 5814", *BUG_ADD) + READ_RTP
+ORDER = SEP + '==1== Thread #16: lock order "0x1 before 0x2" violated\n==1==\n'
+TRY = "pthread_rwlock_tryrdlock_WRK hg_intercepts.c 2640"
+SESSION_ORDER = (ORDER
+                 + stack("Observed (incorrect) order is: acquisition of lock at 0x2", TRY,
+                         "switch_core_session_perform_locate switch_core_session.c 135", "tap_cmd mod_audio_tap.c 1039")
+                 + stack(" followed by a later acquisition of lock at 0x1", *SOFIA)
+                 + stack("Required order was established by acquisition of lock at 0x1",
+                         "mutex_lock_WRK hg_intercepts.c 944", "switch_core_session_write_frame switch_core_media.c 15884")
+                 + stack(" followed by a later acquisition of lock at 0x2", TRY,
+                         "switch_core_session_read_lock_hangup switch_core_rwlock.c 126"))
+CODEC = ("pthread_rwlock_rdlock_WRK hg_intercepts.c 2483",
+         "switch_loadable_module_get_codec_interface switch_loadable_module.c 2755")
+CODEC_ORDER = (ORDER
+               + stack("Observed (incorrect) order is: acquisition of lock at 0x2", *CODEC,
+                       "switch_ivr_originate switch_ivr_originate.c 3054")
+               + stack(" followed by a later acquisition of lock at 0x1", *SOFIA)
+               + stack("Required order was established by acquisition of lock at 0x1",
+                       "mutex_lock_WRK hg_intercepts.c 944", "sofia_receive_message mod_sofia.c 1417")
+               + stack(" followed by a later acquisition of lock at 0x2", *CODEC))
 CASES = [
+    ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
+    ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
+    ("SIP session lock order that waits fails", HELGRIND + SESSION_ORDER.replace("tryrdlock", "rdlock") + SEP + END, 1),
+    ("SIP codec lock order passes", HELGRIND + CODEC_ORDER + SEP + END, 0),
     ("kept pool passes", MEMCHECK + KEPT_POOL + END, 0),
     ("planted leak fails", MEMCHECK + KEPT_POOL + LEAK + END, 1),
     ("free by the module, read by FreeSWITCH fails", MEMCHECK + UAF + END, 1),

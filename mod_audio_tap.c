@@ -803,6 +803,7 @@ static char *stats_json(void)
 
 	if (!o) { return NULL; }
 	cJSON_AddNumberToObject(o, "active_taps", (double)tap_reg_count(&g->reg));
+	cJSON_AddBoolToObject(o, "network_thread_dead", atomic_load(&g->dead));
 	cJSON_AddNumberToObject(o, "taps_started", (double)atomic_load(&g->started));
 	cJSON_AddNumberToObject(o, "taps_refused", (double)atomic_load(&g->refused));
 	cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&g->frames_sent));
@@ -1158,7 +1159,9 @@ SWITCH_STANDARD_APP(audio_tap_app)
 	char *buf = zstr(data) ? NULL : strdup(data), *p = buf;
 	const char *url = NULL;
 
-	if (buf && strlen(buf) > CMD_MAX) {
+	if (!buf && !zstr(data)) { /* without the copy the tap would go to a URL nobody asked for */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR, "audio_tap: out of memory\n");
+	} else if (buf && strlen(buf) > CMD_MAX) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR, "audio_tap: arguments too long\n");
 	} else {
 		if (p) { url = next_word(&p); }

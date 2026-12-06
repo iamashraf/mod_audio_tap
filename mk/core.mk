@@ -54,12 +54,14 @@ CORE_TESTS := proto buffer options
 FUZZ_SRC_hdr := tap_proto.c
 FUZZ_SRC_options := tap_options.c
 FUZZ_SRC_server := tap_proto.c
+FUZZ_SRC_rx := tap_core.c
 FUZZ_LEN_hdr := 64
 FUZZ_LEN_options := 20000
 FUZZ_LEN_server := 8192
+FUZZ_LEN_rx := 4096
 FUZZ_FS := fuzz-options-fs fuzz-server-fs
 
-fuzz: fuzz-hdr fuzz-options fuzz-server $(FUZZ_FS)
+fuzz: fuzz-hdr fuzz-options fuzz-server fuzz-rx $(FUZZ_FS)
 
 # Only the checks against FreeSWITCH's cJSON.
 fscjson: unit-fs $(FUZZ_FS)
@@ -67,7 +69,7 @@ fscjson: unit-fs $(FUZZ_FS)
 unit-fs: core-image
 	$(CORE_RUN) unit-pass CJSON=fs
 
-fuzz-hdr fuzz-options fuzz-server: fuzz-%: core-image
+fuzz-hdr fuzz-options fuzz-server fuzz-rx: fuzz-%: core-image
 	$(CORE_RUN) fuzz-in-$* FUZZ_TIME=$(FUZZ_TIME)
 
 $(FUZZ_FS): fuzz-%-fs: core-image

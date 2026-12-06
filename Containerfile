@@ -36,6 +36,10 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && { { ./bootstrap.sh && ./configure --disable-static && make -j"$(nproc)" && make install; } >/usr/src/build.log 2>&1 \
       || { tail -50 /usr/src/build.log; false; }; }
 
+# signalwire/freeswitch#3248: without it, adding a media bug discards queued inbound RTP.
+# Drop when FS_VERSION includes it.
+ARG FS_FLUSH_FIX=c13adcc48c13477680091a1cb235fe694e03dc31
+
 # An empty conf directory keeps the vanilla config and its default passwords out.
 RUN --mount=type=tmpfs,target=/usr/src \
     : "${FS_VERSION:?build with make}" \
@@ -43,6 +47,9 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && fetch /usr/src/freeswitch https://github.com/signalwire/freeswitch "$FS_COMMIT" \
  && ldconfig \
  && cd /usr/src/freeswitch \
+ && git fetch -q --depth 2 https://github.com/signalwire/freeswitch "$FS_FLUSH_FIX" \
+ && git diff "$FS_FLUSH_FIX^" "$FS_FLUSH_FIX" > ../flush-fix.patch \
+ && git apply ../flush-fix.patch \
  && { { ./bootstrap.sh -j \
         && printf '%s\n' applications/mod_commands applications/mod_dptools dialplans/mod_dialplan_xml \
              endpoints/mod_loopback endpoints/mod_sofia event_handlers/mod_event_socket formats/mod_local_stream \

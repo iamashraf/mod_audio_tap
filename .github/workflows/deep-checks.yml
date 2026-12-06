@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MPL-2.0
+# Valgrind, helgrind and fuzzing on amd64. Too slow for every push: start it by hand.
+name: deep-checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: Seconds per fuzz target
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fuzz
+        env:
+          FUZZ_TIME: ${{ inputs.fuzz_time }}
+        run: make fuzz FUZZ_TIME="$FUZZ_TIME"
+
+  valgrind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [valgrind, helgrind]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/cache/base.tar
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk') }}
+      - name: FreeSWITCH base image
+        run: make base-cached
+      - name: Memory or thread check
+        env:
+          TARGET: ${{ matrix.target }}
+        run: make "$TARGET" PREBUILT_BASE=1
+      - name: Report
+        if: failure()
+        run: tail -n 200 build/it/*grind.log build/it/freeswitch-valgrind.log || true

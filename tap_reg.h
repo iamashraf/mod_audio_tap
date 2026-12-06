@@ -27,7 +27,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 
-#define TAP_UUID_MAX 36 /* SWITCH_UUID_FORMATTED_LENGTH */
+#define TAP_UUID_MAX 256 /* SWITCH_UUID_FORMATTED_LENGTH */
 #define TAP_KEY_NAME_MAX 64
 #define TAP_HOLD_BUG 1u
 #define TAP_HOLD_CONN 2u

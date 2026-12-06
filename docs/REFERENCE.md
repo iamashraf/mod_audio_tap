@@ -86,14 +86,14 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 
 ## Status and stats
 
-`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `active_taps`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
+`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `network_thread_dead` (the network thread failed: unload and load the module), `active_taps`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
 
 | Counter | Counts |
 |---|---|
 | `frames_dropped` | Audio frames lost: the buffer was full (oldest first), or they were still queued at stop. |
 | `events_dropped` | DTMF and hold events lost when 64 were queued. |
 | `dtmf_suppressed` | DTMF events that arrived while paused. Never sent. |
-| `server_events_dropped` | `server_message` events over the rate cap. |
+| `server_events_dropped` | `server_message` events over a rate cap: 20 per second per tap, 500 per second in total. |
 | `invalid_server_messages` | Receiver messages that broke the limits in [PROTOCOL.md](PROTOCOL.md#server-messages). |
 | `binary_rejected` | Binary messages from the receiver. Ignored. |
 | `format_errors` | Packets the media thread could not convert. Dropped. In `stats` only. |

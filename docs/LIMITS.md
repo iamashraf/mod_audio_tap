@@ -38,12 +38,13 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | Packets too large for the tap's buffer, or a stereo codec in a mono mix, are dropped. | Counted in `format_errors`. | Code |
 | While the far end holds a SIP call, FreeSWITCH gives the tap no audio. | The stream skips the held time and `ts_ms` stops. Hold and unhold can carry the same `ts_ms`. | Test |
 | A start on a channel that is not answered yet pre-answers it. FreeSWITCH does this when it adds a media bug. | Start taps after answer. | Code, Test |
+| Without [freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248), a start discards inbound audio still queued on the call. | Apply the patch ([README](../README.md#freeswitch-version-and-patch)). The PR: "attaching a media bug to an already-flowing leg drops audio". | Code, Test |
 
 ## Events and pause
 
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
-| At most 20 `server_message` events per tap per second. | The rest count in `server_events_dropped`. | Code, Test |
+| At most 20 `server_message` events per tap per second, and 500 per second across all taps. | The rest count in `server_events_dropped`. The caps count events, not bytes: 500 events at `max-message-bytes` 65536 (default) are about 32 MB/s, at 1 MiB about 500 MB/s. Lower it if event subscribers are slow. | Code, Test |
 | DTMF and hold events reach at most 16 taps on one call. | Taps beyond that get none. | Code |
 | Frames captured before a pause may still be sent after it. | Pause a moment before the sensitive part. | Code |
 | Pause applies to DTMF events when they arrive, not when the key was pressed. | A digit pressed just before resume can be sent after it. | Code |
@@ -54,7 +55,9 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 |---|---|---|
 | Open connections keep their old TLS files until they reconnect. | A reload does not cut live taps. | Code |
 | A reload that times out (5 s) answers `-ERR`. It changes nothing, and its config is wiped once the service thread is done with it. | Run the reload again. | Code. The test that forced it relied on lookups running on the service thread. They no longer do, so this path is not tested now. |
-| An unload that leaves a media bug attached keeps the module in memory. | A later `load` is refused. Restart FreeSWITCH. | Code |
+| An unload that leaves a media bug attached keeps the module in memory. At FreeSWITCH shutdown the refusal is not honoured, and the module's threads can still run while the core stops. | A later `load` is refused. Restart FreeSWITCH. | Code |
+| A reload reads the TLS files on the network thread. | Slow storage stalls every tap for as long as the read takes. Keep the files on local disk. | Code |
+| Audio buffers have no total limit. Each tap's holds `buffer-seconds` x rate x channels x 2 bytes, and `max-taps` bounds the count. | At 60 s of 48 kHz stereo that is 11.5 MB per tap, 2.3 GB for 200 taps. | Code |
 | `unload -f mod_audio_tap` while an `audio_tap` API call runs is unsafe. FreeSWITCH waits 10 ms for the call, then unloads the code under it. | Use `unload` without `-f`. It refuses while the module is in use. | Code |
 | `auth-bearer-file` and `cred-file` keep the secret out of the config and away from the event socket. Anyone who can act as the FreeSWITCH user can still read the file. Anyone who can edit the config and reload can point it at another file. | Protect the FreeSWITCH user and the config. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |

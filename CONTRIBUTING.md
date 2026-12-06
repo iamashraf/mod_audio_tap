@@ -10,7 +10,7 @@ You need podman and make, because every check runs in a container. Building the 
 
 | Files | What they are |
 |---|---|
-| `tap_proto.c`, `tap_buffer.c`, `tap_options.c`, `tap_core.c`, `tap_capture.c`, `tap_reg.c` | Pure C with no FreeSWITCH or libwebsockets. Unit tested; `tap_proto.c` and `tap_options.c` are also fuzzed. |
+| `tap_proto.c`, `tap_buffer.c`, `tap_options.c`, `tap_core.c`, `tap_capture.c`, `tap_reg.c` | Pure C with no FreeSWITCH or libwebsockets. Unit tested; `tap_proto.c`, `tap_options.c` and the message reassembly in `tap_core.c` are also fuzzed. |
 | `mod_audio_tap.c`, `tap_ws.c` | Glue: the API, media bug and config, and the libwebsockets client. Covered by the integration tests. |
 | `tap_text.h`, `tap_json.h`, `tap_probe.h` | Private helpers, and the timing probe for test builds. |
 | `test/unit/`, `test/fuzz/` | Unit tests and fuzz targets with their seed corpora. |
@@ -36,8 +36,8 @@ Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure,
 
 | Command | What it checks |
 |---|---|
-| `make fuzz` | libFuzzer on the header, options and server message parsers. `FUZZ_TIME` seconds per target (600 by default). |
-| `make valgrind` | FreeSWITCH under memcheck through the module's paths. Fails on any report that involves the module, unless a rule in `test/integration/vg_gate.py` names it as known. |
+| `make fuzz` | libFuzzer on the header, options and server message parsers and the fragment reassembly. `FUZZ_TIME` seconds per target (600 by default). |
+| `make valgrind` | FreeSWITCH under memcheck through the module's paths, including a SIP hold and a failed service thread. Fails on any report that involves the module, unless a rule in `test/integration/vg_gate.py` names it as known. |
 | `make helgrind` | The same run and gate under helgrind. A new known report needs its own narrow rule with the reason. |
 | `make probe` | Where the media callback's time goes, in a test build. |
 | `make adns-check` | libwebsockets async DNS under memcheck. Kept to show why it stays off. |

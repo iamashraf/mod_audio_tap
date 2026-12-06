@@ -8,10 +8,46 @@ import esl
 import test_module as tm
 
 
-def main():
-    password = (tm.IT / "esl.pw").read_text().strip()
-    fs = esl.Connection(password, timeout=600)
-    tm.wait_for(lambda: fs.api("module_exists mod_audio_tap") == "true", 600, what="mod_audio_tap")
+FAIL_SERVICE = tm.OUT / "fail-service"  # lws_fail.c
+
+
+def sip_hold(fs):
+    """A tapped SIP call held and unheld: those events come from another FreeSWITCH thread."""
+    tm.load_sofia(fs, 600)
+    rx = tm.receiver("vg-sip", *tm.tls_receiver_args())
+    a, b = tm.sip_call(fs)
+    assert tm.start(fs, b, tm.wss(rx.port)) == "+OK"
+    time.sleep(8)
+    assert fs.api(f"uuid_hold {a}").startswith("+OK")
+    time.sleep(5)
+    assert fs.api(f"uuid_hold off {a}").startswith("+OK")
+    time.sleep(8)
+    tm.hangup(fs, a)
+    time.sleep(5)
+    events = [e["event"] for c in rx.stop()["connections"] for e in c["events"]]
+    assert [e for e in events if e in ("hold", "unhold")] == ["hold", "unhold"], events
+
+
+def dead_thread(fs, rx):
+    """The service thread fails under a live tap, so the unload thread has to free it."""
+    uuid = tm.call(fs)
+    assert tm.start(fs, uuid, tm.wss(rx.port), {"name": "orphan"}) == "+OK"
+    tm.wait_for(lambda: tm.status(fs, uuid, "orphan")["state"] == "connected", 60, what="a connected tap")
+    FAIL_SERVICE.touch()
+    time.sleep(5)
+    reply = tm.start(fs, uuid, tm.wss(rx.port), {"name": "refused"})
+    assert "network thread failed" in reply, reply
+    assert tm.status(fs, uuid, "orphan")["name"] == "orphan"
+    FAIL_SERVICE.unlink()
+    assert fs.api("unload -f mod_audio_tap").startswith("+OK")
+    assert fs.api("load mod_audio_tap").startswith("+OK")
+    assert tm.start(fs, uuid, tm.wss(rx.port), {"name": "reloaded"}) == "+OK"
+    time.sleep(5)
+    tm.hangup(fs, uuid)
+    time.sleep(5)
+
+
+def run(fs):
     tm.write_tone(tm.AGENT_TONE, 1000, 120)
     rx = tm.cred_receiver("vg", *tm.tls_receiver_args())  # its taps send the config cred as HTTP Basic
     assert tm.configure(fs, cred=tm.CRED, default_url=tm.wss(rx.port)) == "+OK"
@@ -51,10 +87,22 @@ def main():
     dns.close()
     tm.hangup(fs, uuid)
     time.sleep(3)
+    sip_hold(fs)
+    dead_thread(fs, rx)
     print("steps:", steps)
     for r in (rx, stopper):
         print("receiver:", {k: v for k, v in r.stop().items() if k != "connections"})
-    fs.api("fsctl shutdown")
+
+
+def main():
+    password = (tm.IT / "esl.pw").read_text().strip()
+    fs = esl.Connection(password, timeout=600)
+    tm.wait_for(lambda: fs.api("module_exists mod_audio_tap") == "true", 600, what="mod_audio_tap")
+    try:
+        run(fs)
+    finally:
+        FAIL_SERVICE.unlink(missing_ok=True)
+        fs.api("fsctl shutdown")
     return 0
 
 

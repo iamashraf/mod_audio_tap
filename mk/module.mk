@@ -52,7 +52,7 @@ it-setup: it-image
 		python -c "import secrets; print(secrets.token_hex(16))" > /it/esl.pw && chmod 600 /it/esl.pw && \
 		chown -R 10001:10001 /it && chmod 700 /it/pki'
 
-# test_dead_service_thread_refuses_starts: a test-only lws_service, preloaded for this run only.
+# A test-only lws_service that can be made to fail, preloaded for integration and valgrind runs only.
 LWS_FAIL := $(CURDIR)/build/it/lws_fail.so
 
 lws-fail: image
@@ -62,7 +62,7 @@ lws-fail: image
 		so=$$(basename $$(ls /usr/local/lib/libwebsockets.so.[0-9]* | head -n 1)) && \
 		cc -shared -fPIC -O2 -Wall -Wextra -Werror -DLWS_SONAME="\"$$so\"" -o /out/lws_fail.so /src/lws_fail.c -ldl'
 
-integration: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
+integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
 integration: image it-setup lws-fail
 	$(IT_FS_RUN)
 	mkdir -p build/it
@@ -88,10 +88,11 @@ VG_FLAGS_memcheck := --leak-check=full --show-leak-kinds=definite,indirect,possi
 VG_FLAGS_helgrind :=
 VG_FLAGS := --tool=$(VG_TOOL) $(VG_FLAGS_$(VG_TOOL)) --num-callers=30 --error-limit=no --log-file=/it/out/$(VG_TOOL).log
 
-valgrind: it-setup
+valgrind: it-setup lws-fail
 	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg TAP_EXTRA_CFLAGS=-g -t $(VG_DEBUG_IMAGE) -f Containerfile .
 	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(VG_DEBUG_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
-	$(MAKE) --no-print-directory it-fs IT_FS_IMAGE=$(VG_IMAGE) IT_FS_CMD="valgrind $(VG_FLAGS) $(IT_FS_CMD) -vg"
+	$(MAKE) --no-print-directory it-fs IT_FS_IMAGE=$(VG_IMAGE) IT_PRELOAD="$(IT_PRELOAD)" \
+		IT_FS_CMD="valgrind $(VG_FLAGS) $(IT_FS_CMD) -vg"
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
 		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp \

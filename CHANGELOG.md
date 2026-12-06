@@ -26,6 +26,11 @@
 
 ### Fixed
 
+- A tap start could discard queued inbound audio. `Containerfile` now applies [freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248) (commit `c13adcc`, not merged upstream). The PR gives the cause: "`switch_core_media_bug_add()` unconditionally calls hard mute" and the handler then flushes "every time, even when the channel was never muted". Your own FreeSWITCH build needs the patch too.
+- Call UUIDs over 36 characters were cut, so `pause` and `stop` by the real UUID failed and DTMF and hold events were missed. The limit is now FreeSWITCH's own, 256.
+- Part of a server message left by a lost connection was joined to the next connection's first message.
+- A dialplan start that could not copy its arguments started a tap to the default URL. It now does not start.
+- `server_message` events are capped across all taps (500 per second), and `stats` shows `network_thread_dead`.
 - `wss://` to an IPv6 address now connects. libwebsockets cut the host at its first colon, so the certificate check always failed. The module now checks the address itself and still refuses a certificate that does not name it.
 - Options text that failed to parse left copies of its token in freed memory. JSON is now checked strictly (RFC 8259) before cJSON sees it, so cJSON only parses text it accepts, and that tree is wiped. Control characters inside strings and lone surrogates are now refused.
 - A reload that timed out answered `-ERR` but could still apply its TLS files later, and its config stayed in memory. It now changes nothing, and its config is wiped and freed.

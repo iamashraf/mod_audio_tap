@@ -113,6 +113,48 @@ def originate_read_lock(r):
             and len(later) == 1 and lock_caller(later[0]) is not None and not lock_caller(later[0]).ours)
 
 
+def has(frames, *names):
+    return all(any(f.fn == n for f in frames) for n in names)
+
+
+def only_calls(frames, api):
+    """Any module frame in the stack is a caller of the FreeSWITCH function api, never below it."""
+    at = next((i for i, f in enumerate(frames) if f.fn == api), None)
+    return not any(f.ours for f in (frames if at is None else frames[:at]))
+
+
+def four_stacks(r):
+    """Observed first and second acquisition, then the required order's first and second."""
+    stacks = [f for _, f in r.causes]
+    return stacks if "lock order" in r.head and len(stacks) == 4 and all(stacks) else None
+
+
+def try_lock(frames):
+    return "tryrdlock" in frames[0].fn
+
+
+def sip_session_lock(r):
+    s = four_stacks(r)
+    return bool(s and try_lock(s[0]) and try_lock(s[3])
+                and has(s[0], "switch_core_session_perform_locate")
+                and only_calls(s[0], "switch_core_session_perform_locate")
+                and has(s[1], "sofia_receive_message", "switch_core_media_hard_mute", "switch_core_media_bug_add")
+                and only_calls(s[1], "switch_core_media_bug_add")
+                and has(s[2], "switch_core_session_write_frame")
+                and not any(f.ours for f in s[2] + s[3]))
+
+
+def sip_codec_lock(r):
+    s = four_stacks(r)
+    return bool(s and "rdlock" in s[0][0].fn
+                and has(s[0], "switch_loadable_module_get_codec_interface", "switch_ivr_originate")
+                and has(s[1], "sofia_receive_message", "switch_core_media_hard_mute", "switch_core_media_bug_add")
+                and only_calls(s[1], "switch_core_media_bug_add")
+                and has(s[2], "sofia_receive_message")
+                and has(s[3], "switch_loadable_module_get_codec_interface")
+                and not any(f.ours for f in s[0] + s[2] + s[3]))
+
+
 # Each rule: (name, why, test(report, srcdir)).
 KNOWN = [
     ("c11-atomic",
@@ -160,6 +202,16 @@ KNOWN = [
      "held by that thread, so every later FreeSWITCH lock an API command takes there looks out of order. The "
      "later lock must be taken by FreeSWITCH, not directly by the module.",
      lambda r, src: originate_read_lock(r)),
+    ("sip-session-lock-order",
+     "FreeSWITCH takes a SIP session's rwlock and mod_sofia's mutex in both orders: any API command that "
+     "locates the call and adds a media bug does. Both rwlock acquisitions are tryrdlock, which gives up "
+     "instead of waiting.",
+     lambda r, src: sip_session_lock(r)),
+    ("sip-codec-lock-order",
+     "The originate read lock again, here on a codec interface, with a required order from mod_sofia: "
+     "originate's read lock is released on another thread, so helgrind still counts it as held when "
+     "switch_core_media_bug_add reaches mod_sofia's mutex.",
+     lambda r, src: sip_codec_lock(r)),
     ("vg-kept-module-pool",
      "The service thread's pool comes from the module pool (tap_ws_start). With -vg FreeSWITCH keeps module "
      "pools at shutdown (switch_loadable_module.c do_shutdown, SCF_VG), so memcheck calls it possibly lost.",

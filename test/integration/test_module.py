@@ -6,6 +6,7 @@ Runs inside a container that shares the network namespace of a FreeSWITCH contai
 plays a 1000 Hz tone (agent, right). Every receiver run must end with zero protocol violations.
 """
 import base64
+import collections
 import json
 import math
 import os
@@ -1109,13 +1110,17 @@ CALLER_TONE = OUT / "tone440.wav"
 @pytest.fixture(scope="session")
 def sofia(fs):
     """mod_sofia with the two loopback profiles of sofia.conf.xml, loaded once for the SIP tests."""
+    return load_sofia(fs)
+
+
+def load_sofia(fs, timeout=30):
     write_tone(CALLER_TONE, 440, 120)
     if fs.api("module_exists mod_sofia") != "true":
         assert fs.api("load mod_sofia").startswith("+OK")
     def running():
         lines = fs.api("sofia status").splitlines()
         return all(any(p in line and "RUNNING" in line for line in lines) for p in ("caller", "callee"))
-    wait_for(running, 30, what=f"sofia profiles: {fs.api('sofia status')}")
+    wait_for(running, timeout, what=f"sofia profiles: {fs.api('sofia status')}")
     return fs
 
 
@@ -1919,6 +1924,46 @@ def test_ended_early_pause_not_announced_on_reconnect(fs, ev):
     assert [e["event"] for e in second["events"]] == []
 
 
+def test_server_message_total_cap(fs, ev):
+    """Many taps at once: server_message events are also capped across the module, drops counted."""
+    server = odd("burst", "--taps", "30")
+    uuid = call(fs)
+    before = stats(fs)
+    for i in range(30):
+        assert start(fs, uuid, wss(server.port), {"name": f"burst{i}"}) == "+OK"
+    wait_for(lambda: stats(fs)["server_messages"] - before["server_messages"] == 600, 30, what="all messages read")
+    time.sleep(1)
+    dropped = stats(fs)["server_events_dropped"] - before["server_events_dropped"]
+    assert (len(ev.matching("server_message", uuid)), dropped) == (500, 100)
+    hangup(fs, uuid)
+    no_taps(fs)
+    server.stop()
+
+
+def test_half_message_not_kept_across_reconnect(fs, ev):
+    """A connection lost inside a message: the next connection's first message is read on its own."""
+    server = odd("half")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(server.port)) == "+OK"
+    ev.wait("stopped", uuid)
+    hangup(fs, uuid)
+    server.stop()
+
+
+def test_long_call_uuid(fs, ev):
+    """A call UUID longer than 36 characters is kept whole: events match it and the API takes it."""
+    rx = receiver("long-uuid")
+    uuid = "long-" + "0123456789" * 20
+    assert fs.api(f"originate {{origination_uuid={uuid}}}loopback/tone440/it &playback({AGENT_TONE})").startswith("+OK")
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    for verb in ("pause", "resume", "stop"):
+        assert fs.api(f"audio_tap {uuid} {verb}") == "+OK"
+    ev.wait("stopped", uuid)
+    hangup(fs, uuid)
+    clean(rx.stop())
+
+
 def test_dead_service_thread_refuses_starts(fs, ev):
     """If lws_service fails (forced by lws_fail.c), new starts are refused and status still answers;
     unload and load recovers."""
@@ -1935,12 +1980,114 @@ def test_dead_service_thread_refuses_starts(fs, ev):
         reply = start(fs, uuid, wss(rx.port), {"name": "b"})
         assert reply.startswith("-ERR") and "network thread failed" in reply, reply
         assert isinstance(status(fs, uuid, "a"), dict)
+        assert stats(fs)["network_thread_dead"] is True
     finally:
         # the dead thread frees no tap: reload, or every later test fails
         flag.unlink(missing_ok=True)
         assert fs.api("reload mod_audio_tap").startswith("+OK")
     hangup(fs, uuid)
+    assert stats(fs)["network_thread_dead"] is False
     uuid = call(fs)
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect", uuid)
     rx.kill()
+
+
+PACED, BURST, AFTER = 10, 30, 10  # test_queued_frames_reach_tap, in 20 ms frames
+
+
+def ulaw(byte):
+    """G.711 mu-law to linear."""
+    u = ~byte & 0xFF
+    t = (((u & 0x0F) << 3) + 0x84) << ((u & 0x70) >> 4)
+    return 0x84 - t if u & 0x80 else t - 0x84
+
+
+class RtpCallee:
+    """Answers one INVITE with PCMU SDP; RTP leaves from the advertised socket."""
+
+    def __init__(self):
+        self.sip = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sip.bind(("127.0.0.1", 0))
+        self.sip.settimeout(0.2)
+        self.rtp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.rtp.bind(("127.0.0.1", 0))
+        self.dest = None
+        self.done = False
+        self.seq = 0
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.done:
+            try:
+                data, peer = self.sip.recvfrom(65535)
+            except socket.timeout:
+                continue
+            head, _, body = data.decode().partition("\r\n\r\n")
+            lines = head.split("\r\n")
+            method = lines[0].split()[0]
+            if method not in ("INVITE", "BYE"):
+                continue
+            keep = [x for x in lines[1:] if x.split(":")[0].lower() in ("via", "from", "to", "call-id", "cseq")]
+            keep = [x + ";tag=callee" if x.lower().startswith("to:") and "tag=" not in x else x for x in keep]
+            sdp = ""
+            if method == "INVITE":
+                self.dest = ("127.0.0.1", int(re.search(r"m=audio (\d+)", body).group(1)))
+                sdp = ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+                       f"m=audio {self.rtp.getsockname()[1]} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=ptime:20\r\n")
+                keep += [f"Contact: <sip:x@127.0.0.1:{self.sip.getsockname()[1]}>", "Content-Type: application/sdp"]
+            reply = "\r\n".join(["SIP/2.0 200 OK", *keep, f"Content-Length: {len(sdp)}", "", sdp])
+            self.sip.sendto(reply.encode(), peer)
+
+    def send(self, frame):
+        """One 20 ms packet whose every byte is the frame number. No marker bit: FreeSWITCH flushes on it."""
+        self.seq += 1
+        self.rtp.sendto(bytes([0x80, 0]) + self.seq.to_bytes(2, "big") + (self.seq * 160).to_bytes(4, "big")
+                        + b"tapq" + bytes([frame]) * 160, self.dest)
+
+    def paced(self, frames):
+        due = time.monotonic()
+        for f in frames:
+            self.send(f)
+            due += 0.02
+            time.sleep(max(0, due - time.monotonic()))
+
+    def close(self):
+        self.done = True
+        self.thread.join()
+        self.sip.close()
+        self.rtp.close()
+
+
+def test_queued_frames_reach_tap(sofia):
+    """Inbound frames already queued on a call when a tap starts reach the receiver (signalwire/freeswitch#3248).
+    The test is the only RTP source and every frame is filled with its own number. No pause before the burst: the
+    timestamps here run on across a pause, and FreeSWITCH may then drop the next packet as already replaced by
+    comfort noise (switch_rtp.c read_rtp_packet, last_cng_ts), with or without a tap."""
+    rx = receiver("queued")
+    for _ in range(5):
+        callee = RtpCallee()
+        uuid = str(uuidlib.uuid4())
+        reply = sofia.api(f"originate {{origination_uuid={uuid},absolute_codec_string=PCMU}}"
+                          f"sofia/caller/q@127.0.0.1:{callee.sip.getsockname()[1]} &park()")
+        assert reply.startswith("+OK"), reply
+        callee.paced(range(1, PACED + 1))
+        for f in range(PACED + 1, PACED + BURST + 1):
+            callee.send(f)
+        assert start(sofia, uuid, wss(rx.port), {"rate": 8000}) == "+OK"
+        callee.paced(range(PACED + BURST + 1, PACED + BURST + AFTER + 1))
+        time.sleep(BURST * 0.02 + 1.0)  # the backlog drains one frame per 20 ms
+        hangup(sofia, uuid)
+        wait_for(lambda: not exists(sofia, uuid), what="hangup")
+        callee.close()
+
+    conns = clean(rx.stop())
+    assert len(conns) == 5
+    for conn in conns:
+        _, (caller, _agent) = channels(conn["wav"])
+        seen = collections.Counter(caller)
+        got = [f for f in range(1, PACED + BURST + AFTER + 1) if seen[ulaw(f)] >= 150]
+        # The first few burst frames may be read before the tap is attached; everything after them must arrive.
+        assert got and got[0] <= PACED + BURST // 2, got
+        assert got == list(range(got[0], PACED + BURST + AFTER + 1)), got

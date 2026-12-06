@@ -6,6 +6,8 @@
 
 mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a WebSocket receiver, such as a speech-to-text or call analytics service. It is listen-only: it never plays audio into the call. It adds TLS and reconnect with resume. You can pause it for sensitive moments and monitor it through events.
 
+![How mod_audio_tap streams call audio](docs/architecture.svg)
+
 ## Recording consent
 
 The module plays no tone and gives no notice. Telling callers and getting their consent is your job.
@@ -52,6 +54,28 @@ fs_cli -x 'load mod_audio_tap'
 ```
 
 To load it at start, add `<load module="mod_audio_tap"/>` to `modules.conf.xml`. `make image` builds a container image with FreeSWITCH, libwebsockets and the module. It has no SIP profiles and an empty dialplan, so it is for tests only.
+
+### FreeSWITCH version and patch
+
+Tested with FreeSWITCH v1.11.4. A tap start without audio loss also needs [signalwire/freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248), commit `c13adcc48c13477680091a1cb235fe694e03dc31`, which is not merged yet. Without it, attaching any media bug (a tap, `uuid_record`) discards inbound audio still queued on that call.
+
+The pull request explains why:
+
+> `switch_core_media_bug_add()` unconditionally calls hard mute with `numeric_arg=0` (introduced in FS-8166, 5a18d02e6). The `SWITCH_MESSAGE_INDICATE_HARD_MUTE` handler then calls `rtp_flush_read_buffer()` every time, even when the channel was never muted.
+>
+> The result: attaching a media bug to an already-flowing leg drops audio.
+
+The fix flushes only when the mute state changes. The module cannot fix this itself, because the flush happens inside the FreeSWITCH call that adds its media bug.
+
+- `Containerfile` applies it. For your own build, run in the FreeSWITCH source tree before building:
+
+  ```sh
+  curl -fsSL https://github.com/signalwire/freeswitch/commit/c13adcc48c13477680091a1cb235fe694e03dc31.patch | git apply
+  ```
+
+- The module loads and works without the patch. It cannot detect or prevent the loss.
+- Measured with 30 tap starts on one SIP call, each with 100 packets queued: 2550 packets flushed without the patch, 0 with it. An integration test also queues 30 numbered frames just before a start. With the patch they reach the tap, except any the call reads before the tap attaches. Without it they are lost.
+- A start on a hard-muted channel still unmutes and flushes it.
 
 ### libwebsockets build options
 
