@@ -44,7 +44,7 @@ unit-pass:
 			-o build/$${name}_test_$(CJSON) && build/$${name}_test_$(CJSON) || exit 1; \
 	done
 	clang $(CORE_CFLAGS) $(CJSON_INC) $(CORE_SAN) -Wl,--wrap=malloc,--wrap=strdup test/unit/oom_test.c tap_proto.c \
-		tap_options.c $(CJSON_LINK) -o build/oom_test_$(CJSON)
+		tap_options.c tap_core.c $(CJSON_LINK) -o build/oom_test_$(CJSON)
 	build/oom_test_$(CJSON)
 
 CORE_TESTS := proto buffer options

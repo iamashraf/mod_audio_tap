@@ -81,9 +81,20 @@ codec-slow: image
 		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
 		cc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/codec_write_slow.so /src/codec_write_slow.c -ldl'
 
+# Test only: a media bug add that fails on demand, for test_bug_add_fails. Preloaded for `make integration` only.
+BUG_ADD_FAIL := $(CURDIR)/build/it/bug_add_fail.so
+
+bug-add-fail: image
+	mkdir -p build/it
+	$(PODMAN) run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
+		cc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/bug_add_fail.so /src/bug_add_fail.c -ldl'
+
 integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
+integration: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -v $(BUG_ADD_FAIL):/bug_add_fail.so:ro \
+	-e LD_PRELOAD=/lws_fail.so:/bug_add_fail.so
 integration: IT_PROBE_MOUNT = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
-integration: image it-setup lws-fail mute-probe
+integration: image it-setup lws-fail mute-probe bug-add-fail
 	$(IT_FS_RUN)
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
@@ -93,7 +104,7 @@ integration: image it-setup lws-fail mute-probe
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) $(IT_TESTS); \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
-.PHONY: it-image it-setup lws-fail mute-probe codec-slow integration
+.PHONY: it-image it-setup lws-fail mute-probe codec-slow bug-add-fail integration
 
 # The thread pairs behind the helgrind reports, driven at the same moment many times (test_stress.py).
 stress: codec-slow

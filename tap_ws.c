@@ -490,6 +490,7 @@ static void finish(tap_t *t)
 {
 	char reason[TAP_REASON_MAX];
 	size_t left;
+	int refused;
 
 	dns_cancel(t);
 	set_state(t, TAP_ST_DONE);
@@ -499,9 +500,10 @@ static void finish(tap_t *t)
 	pthread_mutex_lock(&t->mutex);
 	left = tap_buffer_count(t->ring);
 	(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "stopped");
+	refused = t->refused;
 	pthread_mutex_unlock(&t->mutex);
 	TAP_COUNT(t, drain_dropped, left);
-	if (!t->stopped_fired) {
+	if (!t->stopped_fired && !refused) {
 		t->stopped_fired = 1;
 		cJSON *o = obj_reason(reason);
 
@@ -527,6 +529,17 @@ static int stop_requested(tap_t *t)
 	stop = t->stop_requested;
 	pthread_mutex_unlock(&t->mutex);
 	return stop || (atomic_load(&t->node.released) & TAP_HOLD_BUG);
+}
+
+/* The tap is listed before its bug is added: until the add is done, it must not reach the receiver. */
+static int bug_added(tap_t *t)
+{
+	int added;
+
+	pthread_mutex_lock(&t->mutex);
+	added = t->bug || t->bug_closed;
+	pthread_mutex_unlock(&t->mutex);
+	return added;
 }
 
 static void *resolver_run(void *arg)
@@ -1261,7 +1274,7 @@ static void step(tap_t *t, uint64_t now)
 	case TAP_ST_BACKOFF:
 		if (stop) {
 			finish(t);
-		} else if (t->state == TAP_ST_NEW || now >= t->next_connect_ms) {
+		} else if (t->state == TAP_ST_NEW ? bug_added(t) : now >= t->next_connect_ms) {
 			connect_now(t, now);
 		}
 		break;
@@ -1426,6 +1439,10 @@ switch_status_t tap_ws_reload(tap_conf_t *conf, char *err, size_t errlen)
 	int64_t ns;
 	reload_t r;
 
+	if (atomic_load(&tap_globals.dead)) {
+		(void)snprintf(err, errlen, "the network thread failed: unload and load mod_audio_tap");
+		return SWITCH_STATUS_FALSE;
+	}
 	if (!atomic_load(&ws.running)) {
 		(void)snprintf(err, errlen, "not running");
 		return SWITCH_STATUS_FALSE;

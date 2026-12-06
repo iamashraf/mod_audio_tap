@@ -2016,6 +2016,10 @@ def test_dead_service_thread_refuses_starts(fs, ev):
         assert reply.startswith("-ERR") and "network thread failed" in reply, reply
         assert isinstance(status(fs, uuid, "a"), dict)
         assert stats(fs)["network_thread_dead"] is True
+        began = time.monotonic()
+        reply = fs.api("audio_tap reload")
+        assert reply.startswith("-ERR") and "network thread failed" in reply, reply
+        assert time.monotonic() - began < 2, "reload waited on the dead thread"
     finally:
         # the dead thread frees no tap: reload, or every later test fails
         flag.unlink(missing_ok=True)
@@ -2026,6 +2030,28 @@ def test_dead_service_thread_refuses_starts(fs, ev):
     assert start(fs, uuid, wss(rx.port)) == "+OK"
     ev.wait("connect", uuid)
     rx.kill()
+
+
+def test_bug_add_fails(fs, ev):
+    """A start whose media bug cannot be added (forced by bug_add_fail.c, 500 ms late) is refused: the receiver
+    never sees the tap, no tap event fires, and the tap is freed."""
+    rx = receiver("bug-add-fails")
+    uuid = call(fs)
+    flag = OUT / "fail-bug-add"
+    try:
+        flag.touch()
+        reply = start(fs, uuid, wss(rx.port))
+    finally:
+        flag.unlink(missing_ok=True)
+    assert reply == "-ERR cannot attach the media bug", reply
+    wait_for(lambda: stats(fs)["active_taps"] == 0, what="the refused tap freed")
+    time.sleep(1)
+    assert [n for n in ("connect", "connect_failed", "disconnect", "stopped") if ev.matching(n, uuid)] == []
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    assert len(clean(rx.stop())) == 1
 
 
 PACED, BURST, AFTER = 10, 60, 10  # test_queued_frames_reach_tap, in 20 ms frames

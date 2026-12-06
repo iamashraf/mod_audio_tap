@@ -785,6 +785,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		pthread_mutex_lock(&t->mutex);
 		t->stop_requested = 1;
 		t->bug_closed = 1;
+		t->refused = 1;
 		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "error");
 		pthread_mutex_unlock(&t->mutex);
 		/* No bug, so nothing will close it: give its hold up here. */

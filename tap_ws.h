@@ -98,6 +98,7 @@ typedef struct tap_s {
 	char stop_reason[TAP_REASON_MAX];
 	switch_media_bug_t *bug; /* NULL once closed */
 	int bug_closed;			 /* CLOSE ran, or the bug was never added */
+	int refused;			 /* the bug could not be added: the start failed, so no stopped event */
 	int flush_bug;			 /* resumed: the media thread empties the bug before reading */
 	tap_state_t pub_state;	 /* copy of state for status */
 	int pub_connected_once;

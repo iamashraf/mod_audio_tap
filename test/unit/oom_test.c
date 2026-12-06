@@ -5,6 +5,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Fails each allocation in turn: a complete result or a clean failure, and no leak. */
+#include "tap_core.h"
 #include "tap_json.h"
 #include "tap_options.h"
 #include "tap_proto.h"
@@ -99,6 +100,32 @@ static int run_options(void)
 
 static int run_options_defaults(void) { return parse_options(NULL); }
 
+/* The conference query at start: an allocation failure leaves the mute state unknown (-1), never wrong. */
+static int run_conf_muted(void)
+{
+	int m = tap_conf_muted("[{\"members\":[{\"uuid\":\"u\",\"flags\":{\"can_speak\":false,\"hold\":false}}]}]", "u");
+
+	assert(m == 1 || m == -1);
+	return m == 1;
+}
+
+/* A server message whose buffer cannot be had is refused whole, and the next one is read. */
+static int run_rx(void)
+{
+	tap_rx_t rx;
+	int r, ok;
+
+	tap_rx_init(&rx, 16);
+	r = tap_rx_add(&rx, "{\"a\"", 4, 0);
+	assert(r == TAP_RX_MORE);
+	r = tap_rx_add(&rx, ":1}", 3, 1);
+	assert(r == TAP_RX_DONE || r == TAP_RX_NOMEM);
+	ok = r == TAP_RX_DONE && !strcmp(rx.buf, "{\"a\":1}");
+	assert(r == TAP_RX_NOMEM || ok);
+	tap_rx_free(&rx);
+	return ok;
+}
+
 int main(void)
 {
 	cJSON_Hooks hooks = {__wrap_malloc, free};
@@ -115,6 +142,8 @@ int main(void)
 	sweep(run_srv, "tap_srv_parse");
 	sweep(run_options, "tap_options_parse");
 	sweep(run_options_defaults, "tap_options_parse defaults");
+	sweep(run_conf_muted, "tap_conf_muted");
+	sweep(run_rx, "tap_rx_add");
 
 	free(want_start);
 	free(want_event);
