@@ -2,6 +2,8 @@
 
 How the code is laid out, which checks to run, and the rules a change must keep. mod_audio_tap is listen-only: it streams call audio out and never plays audio in. For a larger change, open an issue first so we can agree on the design.
 
+By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Requirements
 
 You need podman and make, because every check runs in a container. Building the module directly (`make`) also needs FreeSWITCH and libwebsockets, as in the README.
