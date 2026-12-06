@@ -831,8 +831,6 @@ done:
 static char *status_json(tap_t *t)
 {
 	cJSON *o = cJSON_CreateObject();
-	char *out;
-
 	const char *state;
 	char error[TAP_ERROR_MAX];
 	uint64_t dropped;
@@ -882,16 +880,13 @@ static char *status_json(tap_t *t)
 	cJSON_AddNumberToObject(o, "invalid_server_messages", (double)atomic_load(&t->invalid_server_messages));
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&t->binary_rejected));
 	cJSON_AddNumberToObject(o, "server_events_dropped", (double)atomic_load(&t->server_events_dropped));
-	out = cJSON_PrintUnformatted(o);
-	cJSON_Delete(o);
-	return out;
+	return tap_json_print(o, 22); /* the members above */
 }
 
 static char *stats_json(void)
 {
 	tap_globals_t *g = &tap_globals;
 	cJSON *o = cJSON_CreateObject();
-	char *out;
 
 	if (!o) { return NULL; }
 	cJSON_AddNumberToObject(o, "active_taps", (double)tap_reg_count(&g->reg));
@@ -929,10 +924,10 @@ static char *stats_json(void)
 		if (p) { cJSON_AddItemToObject(o, "probe", p); }
 		switch_safe_free(probe);
 	}
+	return tap_json_print(o, 27); /* the members above, probe included */
+#else
+	return tap_json_print(o, 26); /* the members above */
 #endif
-	out = cJSON_PrintUnformatted(o);
-	cJSON_Delete(o);
-	return out;
 }
 
 static switch_status_t check_file(const char *path, const char *param, int secret, char *err, size_t errlen)

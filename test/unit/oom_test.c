@@ -126,6 +126,17 @@ static int run_rx(void)
 	return ok;
 }
 
+/* An event body as tap_ws.c builds one: all its members, or no body at all. */
+static int run_body(void)
+{
+	cJSON *o = cJSON_CreateObject();
+
+	cJSON_AddStringToObject(o, "reason", "hangup");
+	cJSON_AddNumberToObject(o, "frames_sent", 1);
+	cJSON_AddNumberToObject(o, "frames_dropped", 2);
+	return same(tap_json_print(o, 3), "{\"reason\":\"hangup\",\"frames_sent\":1,\"frames_dropped\":2}");
+}
+
 int main(void)
 {
 	cJSON_Hooks hooks = {__wrap_malloc, free};
@@ -144,6 +155,7 @@ int main(void)
 	sweep(run_options_defaults, "tap_options_parse defaults");
 	sweep(run_conf_muted, "tap_conf_muted");
 	sweep(run_rx, "tap_rx_add");
+	sweep(run_body, "event body");
 
 	free(want_start);
 	free(want_event);

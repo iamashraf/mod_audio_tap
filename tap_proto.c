@@ -179,6 +179,15 @@ char *tap_msg_stop(const char *reason, uint64_t frames_sent, uint64_t frames_dro
 						 add_u64(m, "frames_dropped", frames_dropped));
 }
 
+char *tap_json_print(cJSON *o, int want)
+{
+	/* A failed add leaves its member out: count them rather than check each add. */
+	char *out = o && cJSON_GetArraySize(o) == want ? cJSON_PrintUnformatted(o) : NULL;
+
+	cJSON_Delete(o);
+	return out;
+}
+
 /* Characters that can change how a log line reads. c is one valid UTF-8 character of n bytes. */
 static int unsafe_in_logs(const char *c, size_t n)
 {

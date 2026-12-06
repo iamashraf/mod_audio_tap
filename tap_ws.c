@@ -196,14 +196,15 @@ static void set_error(tap_t *t, const char *why)
 	pthread_mutex_unlock(&t->mutex);
 }
 
-/* Fires an event whose body is a JSON object built from key/value pairs. */
-static void fire_obj(const tap_t *t, const char *what, cJSON *obj)
+/* Fires an event whose body is a JSON object of want members. Out of memory, no event: never part of a body. */
+static void fire_obj(const tap_t *t, const char *what, cJSON *obj, int want)
 {
-	char *json = obj ? cJSON_PrintUnformatted(obj) : NULL;
+	char *json = tap_json_print(obj, want);
 
-	tap_fire(t, what, json ? json : "{}");
-	switch_safe_free(json);
-	cJSON_Delete(obj);
+	if (json) {
+		tap_fire(t, what, json);
+		free(json);
+	}
 }
 
 static cJSON *obj_reason(const char *reason)
@@ -511,7 +512,7 @@ static void finish(tap_t *t)
 			cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
 			cJSON_AddNumberToObject(o, "frames_dropped", (double)frames_dropped(t));
 		}
-		fire_obj(t, "stopped", o);
+		fire_obj(t, "stopped", o, 3);
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_INFO, "audio_tap %s stopped: %s\n",
 						  t->node.name, reason);
 	}
@@ -817,7 +818,7 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 	t->failures++;
 	if (was_open) {
 		atomic_fetch_add(&tap_globals.disconnects, 1);
-		fire_obj(t, "disconnect", obj_reason(reason));
+		fire_obj(t, "disconnect", obj_reason(reason), 1);
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
 						  "audio_tap %s disconnected from %s: %s\n", t->node.name, t->url_redacted, reason);
 	} else {
@@ -840,7 +841,7 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 		cJSON *o = obj_reason(reason);
 
 		if (o) { cJSON_AddNumberToObject(o, "retry_ms", delay); }
-		fire_obj(t, "connect_failed", o);
+		fire_obj(t, "connect_failed", o, 2);
 	}
 	t->next_connect_ms = now_ms() + delay;
 	set_state(t, TAP_ST_BACKOFF);
@@ -903,9 +904,9 @@ static void established(tap_t *t, struct lws *wsi)
 	}
 	if (reconnect) {
 		TAP_COUNT(t, reconnects, 1);
-		fire_obj(t, "reconnect", o);
+		fire_obj(t, "reconnect", o, 2);
 	} else {
-		fire_obj(t, "connect", o);
+		fire_obj(t, "connect", o, 2);
 	}
 	lws_callback_on_writable(wsi);
 }
@@ -1346,7 +1347,7 @@ static void step(tap_t *t, uint64_t now)
 		}
 		t->overrun_reported = dropped;
 		t->last_overrun_ms = now;
-		fire_obj(t, "overrun", o);
+		fire_obj(t, "overrun", o, 2);
 	}
 }
 

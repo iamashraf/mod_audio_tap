@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "tap_json.h"
+
 #define TAP_PROTO_VERSION 1
 #define TAP_HDR_LEN 16
 #define TAP_FLAG_GAP 0x01
@@ -42,6 +44,8 @@ char *tap_msg_start(const tap_start_t *s);
 /* extra_json: optional object whose members are merged in, e.g. {"digit":"5"}. */
 char *tap_msg_event(const char *event, uint64_t ts_ms, const char *extra_json);
 char *tap_msg_stop(const char *reason, uint64_t frames_sent, uint64_t frames_dropped);
+/* The text of the object o if it holds want members (every add worked), else NULL. Frees o; o may be NULL. */
+char *tap_json_print(cJSON *o, int want);
 
 typedef enum { TAP_SRV_INVALID = -1, TAP_SRV_STOP = 0, TAP_SRV_OTHER = 1 } tap_srv_t;
 /* in need not be NUL-terminated. Rejects len > max_len, embedded NUL, non-object,
