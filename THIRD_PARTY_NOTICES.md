@@ -1,6 +1,6 @@
 # Third-party notices
 
-mod_audio_tap is MPL-2.0 ([LICENSE](LICENSE)). This file lists the third-party software that the build, the runtime image and the tests use. This repository includes none of it, except one FreeSWITCH patch (below). The container builds fetch everything else at a pinned commit, digest or hash.
+mod_audio_tap is MPL-2.0 ([LICENSE](LICENSE)). This file lists the third-party software that the build, the runtime image and the tests use. This repository includes none of it, except one FreeSWITCH patch and one code of conduct text (below). The container builds fetch everything else at a pinned commit, digest or hash.
 
 The repository ships no binaries. If you publish an image built from it, you take on the licences of what it contains, including the LGPL source terms of sofia-sip, spandsp and libsndfile.
 
@@ -15,6 +15,7 @@ The repository ships no binaries. If you publish an image built from it, you tak
 | File | Origin | Licence | Checked |
 |---|---|---|---|
 | `patches/freeswitch-3248.patch` | Diff of FreeSWITCH commit `c13adcc`, [pull request 3248](https://github.com/signalwire/freeswitch/pull/3248), not merged upstream, by mirceabh | MPL-1.1, not MPL-2.0; full text in [licences/MPL-1.1.txt](licences/MPL-1.1.txt). The file it changes, `src/switch_core_media.c`, states "Version: MPL 1.1". | Source (that file's header at `c13adcc`) |
+| `CODE_OF_CONDUCT.md` | [Contributor Covenant](https://www.contributor-covenant.org) 2.1, by the Contributor Covenant authors. Only the contact method is changed. | CC BY 4.0, credited in the file | Source |
 
 ## Runtime image
 
