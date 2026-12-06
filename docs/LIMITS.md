@@ -27,6 +27,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | `unload` waits for a lookup that is in progress, because the lookup runs this module's code. | Up to the resolver's timeout. | Code, Test |
 | For `wss://` to an IPv6 address, libwebsockets sends `[` as the TLS server name (SNI). It cuts the host at its first colon. The module still checks the certificate against the address. | A receiver that picks its certificate by SNI sees no usable name, as for any IP address. | Code, Test |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
+| One network thread (libwebsockets built with `LWS_MAX_SMP=1`) serves every tap: connect, TLS, send and receive. | A slow step on it delays all taps. It cannot use a second core. The [capacity](#capacity) table shows its load: 40 to 46% of one core at 200 taps, 58 to 61% at 500. | Code, Test: `make load` |
 | Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
 
 ## Audio
