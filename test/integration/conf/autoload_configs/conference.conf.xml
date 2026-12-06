@@ -1,0 +1,26 @@
+<configuration name="conference.conf" description="Conferences for test_conference.py">
+  <profiles>
+    <profile name="default">
+      <param name="rate" value="8000"/>
+      <param name="interval" value="20"/>
+      <param name="energy-level" value="0"/>
+      <param name="comfort-noise" value="false"/>
+    </profile>
+    <!-- test_known_gap_suppressed_mute_events -->
+    <profile name="suppressed">
+      <param name="rate" value="8000"/>
+      <param name="interval" value="20"/>
+      <param name="energy-level" value="0"/>
+      <param name="comfort-noise" value="false"/>
+      <param name="suppress-events" value="mute-member,hold-member"/>
+    </profile>
+    <!-- test_known_gap_suppressed_del_member -->
+    <profile name="nodel">
+      <param name="rate" value="8000"/>
+      <param name="interval" value="20"/>
+      <param name="energy-level" value="0"/>
+      <param name="comfort-noise" value="false"/>
+      <param name="suppress-events" value="del-member"/>
+    </profile>
+  </profiles>
+</configuration>

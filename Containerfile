@@ -49,7 +49,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && cd /usr/src/freeswitch \
  && git apply /tmp/flush-fix.patch \
  && { { ./bootstrap.sh -j \
-        && printf '%s\n' applications/mod_commands applications/mod_dptools dialplans/mod_dialplan_xml \
+        && printf '%s\n' applications/mod_commands applications/mod_conference applications/mod_dptools dialplans/mod_dialplan_xml \
              endpoints/mod_loopback endpoints/mod_sofia event_handlers/mod_event_socket formats/mod_local_stream \
              formats/mod_native_file formats/mod_sndfile formats/mod_tone_stream loggers/mod_console > modules.conf \
         && ./configure --disable-core-odbc-support --disable-libvpx --disable-libyuv --without-png --without-freetype \

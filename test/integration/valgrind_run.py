@@ -3,6 +3,7 @@
 writes its report. No timing checks: valgrind slows everything down many times."""
 import sys
 import time
+import uuid as uuidlib
 
 import esl
 import test_module as tm
@@ -26,6 +27,29 @@ def sip_hold(fs):
     time.sleep(5)
     events = [e["event"] for c in rx.stop()["connections"] for e in c["events"]]
     assert [e for e in events if e in ("hold", "unhold")] == ["hold", "unhold"], events
+
+
+def conference_mute(fs):
+    """A muted conference member tapped, then unmuted, held, unheld and muted: the conference event thread
+    and the media thread share the mute state."""
+    assert fs.api("load mod_conference").startswith("+OK")
+    rx = tm.receiver("vg-conf", *tm.tls_receiver_args())
+    uuid = str(uuidlib.uuid4())
+    assert fs.api(f"originate {{origination_uuid={uuid}}}loopback/app=conference:vg@default "
+                  f"&playback({tm.AGENT_TONE})").startswith("+OK")
+    member = tm.other_leg(fs, uuid)
+    tm.wait_for(lambda: member in fs.api("conference vg list"), 120, what="a conference member")
+    assert "-ERR" not in fs.api("conference vg mute all")
+    time.sleep(3)
+    assert tm.start(fs, member, tm.wss(rx.port)) == "+OK"
+    time.sleep(5)
+    for verb in ("unmute", "hold", "unhold", "mute"):
+        assert "-ERR" not in fs.api(f"conference vg {verb} all")
+        time.sleep(5)
+    tm.hangup(fs, uuid)
+    time.sleep(5)
+    events = [e["event"] for c in rx.stop()["connections"] for e in c["events"]]
+    assert events[:5] == ["mute", "unmute", "mute", "unmute", "mute"], events
 
 
 def dead_thread(fs, rx):
@@ -88,6 +112,7 @@ def run(fs):
     tm.hangup(fs, uuid)
     time.sleep(3)
     sip_hold(fs)
+    conference_mute(fs)
     dead_thread(fs, rx)
     print("steps:", steps)
     for r in (rx, stopper):

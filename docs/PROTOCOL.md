@@ -18,10 +18,31 @@ All are JSON objects with `type`.
 
 - `start` is the first message on every connection. `started_at` is UTC, RFC 3339, and is the tap start, not the connection start.
 - `layout` values: `caller`, `agent`, `mixed`. Its length equals `channels`.
-- `event`: `pause`, `resume`, `dtmf`, `hold`, `unhold`.
+- `event`: `pause`, `resume`, `dtmf`, `hold`, `unhold`, `mute`, `unmute`.
 - A client may drop events when too many are waiting. `hold` and `unhold` still alternate: a queued one is dropped only together with the next `hold` or `unhold`. A receiver can miss a whole hold. It can also miss the end of one until a later `unhold`.
+- `mute` and `unmute` also alternate, and are always queued: a client may drop a `mute` only together with the next `unmute`, or an `unmute` with the next `mute`. The receiver can miss a whole mute, but never ends with the wrong state.
 - `stop.reason`: `hangup`, `api`, `server`, `shutdown`, or the reason given to `audio_tap stop`. After it, close 1000.
-- Receivers ignore text messages with an unknown `type`, and unknown members of known messages. Such additions keep version 1.
+- Receivers ignore text messages with an unknown `type`, events with an unknown `event` name, and unknown members of known messages. Such additions keep version 1. `test/receiver.py` checks this client, so it reports an unknown `event` name.
+
+## Mute
+
+`mute` means a conference has muted or held this call ([limits](LIMITS.md#mute-and-hold-in-a-conference)). While muted, the call's own audio is silence:
+
+| Mix | While muted |
+|---|---|
+| `stereo` | The `caller` channel is silence. `agent` is unchanged. |
+| `mono-caller` | Silence. |
+| `mixed` | Only the agent side is heard. |
+| `mono-agent` | Unchanged: it never holds the caller's audio. |
+
+```json
+{"type":"event","event":"mute","ts_ms":5120}
+```
+
+- Frames keep coming, with the same length and timing. Audio from the event's `ts_ms` on is silent until `unmute`. Resampled audio can ring for a few milliseconds.
+- Audio captured before `ts_ms` may arrive after the event. It is not silenced.
+- A tap that starts on a muted call sends `mute` with its first frame. A tap starts unmuted.
+- Both are sent while the tap is paused too. Pause still sends no audio.
 
 ## Binary audio
 
@@ -45,6 +66,7 @@ All are JSON objects with `type`.
 - After reconnect, `start` has `resumed:true` and `last_seq` = last seq written to the previous connection (null if none). The first audio frame has flag bit 0 set.
 - After a reconnect, a tap that has been paused sends its latest `pause` or `resume` event again right after `start`, with the same `ts_ms`. So a tap that is still paused sends `pause` again.
 - On the first connection that gets a `start`, a tap sends `pause` only if it is paused then. An earlier pause that has ended is not reported.
+- Mute follows the same two rules. Its latest `mute` or `unmute` is sent right after `start`, after any `pause` or `resume`.
 
 ## Server messages
 Text only. `{"type":"stop","reason":"..."}` stops the tap. Any other object with a string `type` becomes an event and is never acted on. Binary frames are rejected and logged once.
@@ -55,4 +77,4 @@ Limits on a server message. One that breaks them is invalid and ignored:
 - Strict JSON (RFC 8259): no control characters inside strings, and a `\u` surrogate only as a high and low pair.
 
 ## audio.drachtio.org compatibility
-One text frame holding the metadata JSON object, then binary frames of raw L16 PCM without header. No events or resume.
+One text frame holding the metadata JSON object, then binary frames of raw L16 PCM without header. No events or resume. Muted audio is still silenced.

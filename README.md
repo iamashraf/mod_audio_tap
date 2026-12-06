@@ -147,6 +147,7 @@ stateDiagram-v2
 - **Resume.** After a reconnect, `start` carries `resumed:true` and `last_seq`. Frames written to the lost connection are not sent again.
 - **Pings.** The module pings every `ping-interval-s` and reconnects when no pong comes within `ping-timeout-s`.
 - **Stop.** The tap sends up to 1 s of queued audio within 2 s, then a `stop` message, then closes with 1000. Audio left over counts as dropped. A hangup stops the tap with reason `hangup`; a failing tap never ends the call.
+- **Conference mute.** While mod_conference holds a member muted or on hold, the tap sends silence for that person and says `mute`. It learns of a mute after the fact: pause first for compliance ([limits](docs/LIMITS.md#mute-and-hold-in-a-conference)).
 - **Pause.** Audio captured while paused is never sent. The first frame after resume is flagged, and a paused tap says so again after a reconnect. DTMF events that arrive while paused are counted, not sent.
 - **Unload.** `unload mod_audio_tap` is refused while taps run. `unload -f` stops every tap with reason `shutdown`.
 

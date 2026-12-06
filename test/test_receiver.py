@@ -209,6 +209,8 @@ BAD_DTMF = ["event: missing digit", "event: missing duration_ms", "event: bad di
     ([start_msg(), event_msg("resume"), stop_msg()], ["event: resume while not paused"]),
     ([start_msg(), event_msg("hold"), event_msg("hold"), stop_msg()], ["event: hold while held"]),
     ([start_msg(), event_msg("unhold"), stop_msg()], ["event: unhold while not held"]),
+    ([start_msg(), event_msg("mute"), event_msg("mute"), stop_msg()], ["event: mute while muted"]),
+    ([start_msg(), event_msg("unmute"), stop_msg()], ["event: unmute while not muted"]),
     # audio captured during a pause, whether sent during it or after resume
     ([start_msg(), event_msg("pause", 20), frame(0, ts=40), stop_msg()], ["audio captured while paused (ts_ms 40)"]),
     ([start_msg(), event_msg("pause", 20), event_msg("hold", 30), frame(0, ts=40), stop_msg()],
@@ -324,6 +326,10 @@ def test_stop_without_close_1000_is_a_violation(receiver):
     assert r.stop()["connections"][0]["violations"] == ["closed with 4000 after stop, expected 1000"]
 
 
+def dtmf(ts_ms):
+    return event_msg("dtmf", ts_ms, digit="5", duration_ms=160)
+
+
 def first_connection(r, *messages, start=None):
     """A connection that carried messages and then died without a close frame."""
     with client(r) as ws:
@@ -351,6 +357,26 @@ def test_pause_survives_reconnect(receiver, messages, expected):
     r = receiver()
     first_connection(r, frame(0), event_msg("pause", 20))
     assert run(r, *messages)["violations"] == expected
+
+
+ANNOUNCE_MUTE = "reconnect after a mute: mute or unmute event not sent right after start"
+
+
+@pytest.mark.parametrize("messages,expected", [
+    ([RESUMED, event_msg("mute", 20), stop_msg()], []),
+    ([RESUMED, event_msg("unmute", 500), dtmf(600), stop_msg()], []),
+    ([RESUMED, stop_msg()], [ANNOUNCE_MUTE]),
+])
+def test_mute_survives_reconnect(receiver, messages, expected):
+    r = receiver()
+    first_connection(r, event_msg("mute", 20), dtmf(400))
+    assert run(r, *messages)["violations"] == expected
+
+
+def test_pause_is_announced_before_mute(receiver):
+    r = receiver()
+    first_connection(r, event_msg("mute", 20), event_msg("pause", 40))
+    assert run(r, RESUMED, event_msg("pause", 40), event_msg("mute", 20), stop_msg())["violations"] == []
 
 
 def test_a_resume_the_receiver_already_saw_is_repeated_after_reconnect(receiver):
@@ -383,10 +409,6 @@ def test_a_repeated_pause_cannot_move_backwards(receiver):
     first_connection(r, event_msg("pause", 20))
     assert run(r, start_msg(resumed=True), event_msg("pause", 10), stop_msg())["violations"] == [
         stale("pause", 10, 20)]
-
-
-def dtmf(ts_ms):
-    return event_msg("dtmf", ts_ms, digit="5", duration_ms=160)
 
 
 @pytest.mark.parametrize("before,after", [

@@ -43,8 +43,55 @@ static const char *const subclasses[] = {
 static atomic_int stuck;
 
 /* Event handlers, touched at load and shutdown only. */
-static switch_event_node_t *dtmf_node, *hold_node, *unhold_node;
+static switch_event_node_t *dtmf_node, *hold_node, *unhold_node, *conference_node;
 static switch_mutex_t *reload_mutex;
+
+#define MUTE_KEY "audio_tap_mute"
+/* Guards making a channel's tap_mute_t and its epoch and seq. No lock is taken while it is held, bar
+ * FreeSWITCH's own for the channel and its pool. */
+static pthread_mutex_t mute_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* Under mute_mutex. The call's state, made on first use: not muted. */
+static tap_mute_t *mute_state(switch_core_session_t *session)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	tap_mute_t *m = switch_channel_get_private(channel, MUTE_KEY);
+
+	if (!m || m->epoch != tap_globals.mute_epoch) {
+		m = switch_core_session_alloc(session, sizeof(*m));
+		m->epoch = tap_globals.mute_epoch;
+		atomic_init(&m->muted, 0);
+		switch_channel_set_private(channel, MUTE_KEY, m);
+	}
+	return m;
+}
+
+/* Mute and hold of conference members, tracked from module load, tapped or not. Runs on an event thread. */
+static void on_conference_event(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	const char *action = switch_event_get_header(event, "Action");
+	const char *speak = switch_event_get_header(event, "Speak"), *hold = switch_event_get_header(event, "Hold");
+	const char *seq_text = switch_event_get_header(event, "Event-Sequence");
+	switch_core_session_t *session;
+	tap_mute_t *m;
+	uint64_t seq;
+	int muted;
+
+	/* Conference events about no member carry none of these. */
+	if (zstr(uuid) || !action || !speak || !hold) { return; }
+	/* Frequent, and sent only by members who can speak: no news. */
+	if (!strcmp(action, "start-talking") || !strcmp(action, "stop-talking")) { return; }
+	seq = seq_text ? strtoull(seq_text, NULL, 10) : 0;
+	session = switch_core_session_locate(uuid);
+	if (!session) { return; }
+	pthread_mutex_lock(&mute_mutex);
+	m = mute_state(session);
+	muted = tap_mute_next(atomic_load(&m->muted), &m->seq, action, speak, hold, seq);
+	atomic_store(&m->muted, muted);
+	pthread_mutex_unlock(&mute_mutex);
+	switch_core_session_rwunlock(session);
+}
 
 void tap_fire(const tap_t *t, const char *what, const char *json)
 {
@@ -146,6 +193,7 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	const int16_t *pcm = t->raw;
 	uint32_t channels, samples;
 	switch_status_t status;
+	int muted;
 
 	frame.data = t->raw;
 	/* Pass half the buffer: in stereo the bug read writes twice what it checks. */
@@ -155,12 +203,15 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	TAP_PROBE_ADD(&ctx->probe, read, read0);
 	if (status != SWITCH_STATUS_SUCCESS || !frame.datalen) { return 0; }
 	channels = frame.channels ? frame.channels : 1;
-	/* a stereo codec in a mono mix: not a format this tap can carry */
-	if ((int)channels != t->channels) {
+	/* a stereo codec in a mono mix: not a format this tap can carry. A mixed bug reads both sides apart. */
+	if ((int)channels != (t->opt.mix == TAP_MIX_MIXED ? 2 : t->channels)) {
 		atomic_fetch_add(&tap_globals.format_errors, 1);
 		return 1;
 	}
 	samples = frame.datalen / 2 / channels;
+	/* Read as late as possible, once per frame: the event and the silence below agree. */
+	muted = atomic_load(&t->mute->muted);
+	channels = (uint32_t)tap_pcm_own(t->raw, samples, t->opt.mix, muted);
 	if ((int)frame.rate != t->opt.rate) {
 		if (!t->resampler || t->resampler_from != (int)frame.rate) {
 			/* The one allocation on this thread, never per frame. */
@@ -184,6 +235,16 @@ static int bug_take(tap_t *t, switch_media_bug_t *bug, switch_bool_t fill, push_
 	TAP_PROBE_T0(lock0);
 	pthread_mutex_lock(&t->mutex);
 	TAP_PROBE_ADD(&ctx->probe, lock, lock0);
+	if (muted != t->muted) {
+		tap_ev_t ev = {muted ? TAP_EV_MUTE : TAP_EV_UNMUTE, tap_capture_ms(&t->cap), 0, 0};
+
+		/* Always queued: a full queue makes room for a mute or unmute. */
+		t->muted = muted;
+		t->ever_muted = 1;
+		t->latest_mute = ev;
+		queue_event(t, ev);
+		ctx->pushed = 1;
+	}
 	/* Refuse audio read across a pause or resume: the generation changed since bug_read sampled it. */
 	ctx->stale = tap_capture_feed_at(&t->cap, ctx->gen, pcm, samples, push_frame, ctx) != 0;
 	pthread_mutex_unlock(&t->mutex);
@@ -219,9 +280,11 @@ static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
 	t->flush_bug = 0;
 	ctx.gen = tap_capture_gen(&t->cap);
 	pthread_mutex_unlock(&t->mutex);
-	/* Drop and count a packet larger than the buffer, or it piles up in the bug. */
+	/* Drop and count a packet larger than the buffer, or it piles up in the bug. So is a stereo codec in a
+	 * mixed tap: its bug read cannot keep the two sides apart. */
 	switch_core_session_get_read_impl(switch_core_media_bug_get_session(bug), &impl);
-	if (impl.decoded_bytes_per_packet > sizeof(t->raw) / 2) {
+	if (impl.decoded_bytes_per_packet > sizeof(t->raw) / 2 ||
+		(t->opt.mix == TAP_MIX_MIXED && impl.number_of_channels != 1)) {
 		atomic_fetch_add(&tap_globals.format_errors, 1);
 		switch_core_media_bug_flush(bug);
 		return SWITCH_TRUE;
@@ -670,8 +733,12 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	} else if (t->opt.mix == TAP_MIX_MONO_AGENT) {
 		flags |= SMBF_WRITE_STREAM;
 	} else {
-		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM;
+		/* Apart, so a muted caller can be silenced alone; tap_pcm_own mixes them. */
+		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM | SMBF_STEREO;
 	}
+	pthread_mutex_lock(&mute_mutex);
+	t->mute = mute_state(session);
+	pthread_mutex_unlock(&mute_mutex);
 	/* Never attach once an unload has begun. */
 	if (!atomic_load(&tap_globals.accepting) || switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback,
 																		  t, 0, flags, &bug) != SWITCH_STATUS_SUCCESS) {
@@ -1171,6 +1238,7 @@ static void unbind_events(void)
 	if (dtmf_node) { switch_event_unbind(&dtmf_node); }
 	if (hold_node) { switch_event_unbind(&hold_node); }
 	if (unhold_node) { switch_event_unbind(&unhold_node); }
+	if (conference_node) { switch_event_unbind(&conference_node); }
 }
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
@@ -1187,8 +1255,9 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 		return SWITCH_STATUS_FALSE;
 	}
 	memset(&tap_globals, 0, sizeof(tap_globals));
-	dtmf_node = hold_node = unhold_node = NULL;
+	dtmf_node = hold_node = unhold_node = conference_node = NULL;
 	tap_globals.pool = pool;
+	tap_globals.mute_epoch = tap_mono_us();
 	if (tap_reg_init(&tap_globals.reg) || pthread_mutex_init(&tap_globals.conf_mutex, NULL) ||
 		switch_mutex_init(&reload_mutex, SWITCH_MUTEX_NESTED, pool) != SWITCH_STATUS_SUCCESS) {
 		return SWITCH_STATUS_FALSE;
@@ -1224,7 +1293,10 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 		switch_event_bind_removable(modname, SWITCH_EVENT_CHANNEL_HOLD, SWITCH_EVENT_SUBCLASS_ANY, on_channel_event,
 									NULL, &hold_node) != SWITCH_STATUS_SUCCESS ||
 		switch_event_bind_removable(modname, SWITCH_EVENT_CHANNEL_UNHOLD, SWITCH_EVENT_SUBCLASS_ANY, on_channel_event,
-									NULL, &unhold_node) != SWITCH_STATUS_SUCCESS) {
+									NULL, &unhold_node) != SWITCH_STATUS_SUCCESS ||
+		/* Bound by name: mod_conference may load later, or never. */
+		switch_event_bind_removable(modname, SWITCH_EVENT_CUSTOM, "conference::maintenance", on_conference_event, NULL,
+									&conference_node) != SWITCH_STATUS_SUCCESS) {
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mod_audio_tap not loaded: cannot bind events\n");
 		unbind_events();
 		tap_ws_stop();

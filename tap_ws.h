@@ -58,6 +58,14 @@ typedef struct tap_vhost tap_vhost_t;
 typedef struct tap_dns tap_dns_t;
 #define TAP_DNS_ADDRS 4 /* addresses kept from one lookup, tried in order */
 
+/* Whether a conference holds a call muted or on hold, kept on the channel: it is freed with the call.
+ * epoch and seq are guarded by the module's mute mutex; muted is also read by the media thread. */
+typedef struct {
+	uint64_t epoch; /* the module load that made it */
+	uint64_t seq;	/* tap_mute_next */
+	atomic_int muted;
+} tap_mute_t;
+
 typedef struct tap_s {
 	tap_node_t node; /* first: a node is its tap */
 	pthread_mutex_t mutex;
@@ -75,12 +83,15 @@ typedef struct tap_s {
 	char sip_call_id[TAP_TEXT_MAX], caller[TAP_TEXT_MAX], callee[TAP_TEXT_MAX];
 	int ping_interval_ms, ping_timeout_ms, connect_timeout_ms, reconnect_min_ms, reconnect_max_ms;
 	size_t max_message_bytes;
+	tap_mute_t *mute; /* the call's, in the session pool: only the media thread may follow it */
 
 	/* Guarded by mutex. */
 	tap_buffer_t *ring;
 	tap_capture_t cap;
 	int paused, held, ever_paused;
 	tap_ev_t latest_pr; /* The latest pause or resume, sent again after a reconnect. */
+	int muted, ever_muted;
+	tap_ev_t latest_mute; /* The latest mute or unmute, sent again after a reconnect. */
 	tap_ev_t events[TAP_EVENTS_MAX];
 	size_t ev_head, ev_count;
 	int stop_requested;
@@ -116,7 +127,8 @@ typedef struct tap_s {
 	unsigned naddr, addr_next;	   /* addr_next: the one to try next; naddr 0: look up again */
 	int addr_retry;				   /* the next connect tries addr_next, as part of the same attempt */
 	int conn_live;				   /* the current wsi has not reported its end yet */
-	int established_once, start_written, need_start, need_announce, ping_due, stop_sent, close_due;
+	int established_once, start_written, need_start, need_announce, need_mute_announce;
+	int ping_due, stop_sent, close_due;
 	int server_stopped, conn_released, stopped_fired, refused_logged, network_logged, binary_logged;
 	unsigned failures;
 	tap_window_t window;
@@ -131,6 +143,7 @@ typedef struct tap_s {
 	char filter_error[TAP_ERROR_MAX]; /* why we ended or refused a connection ourselves */
 	int filter_refused;				  /* the server's answer was wrong: retry slowly */
 	tap_ev_t announce_ev;			  /* latest_pr as it was when the connection opened */
+	tap_ev_t announce_mute;			  /* latest_mute likewise */
 } tap_t;
 
 typedef struct {
@@ -150,6 +163,7 @@ typedef struct {
 	atomic_uint_fast64_t format_errors; /* frames the media thread could not convert, dropped */
 	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */
 	atomic_int_fast64_t last_started_us;							/* keeps started_at unique */
+	uint64_t mute_epoch; /* set at load: older tap_mute_t on a channel are not ours */
 } tap_globals_t;
 
 extern tap_globals_t tap_globals;

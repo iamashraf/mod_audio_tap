@@ -38,7 +38,7 @@ FLAG_GAP = 0x01
 DRACHTIO = "audio.drachtio.org"
 RATES = (8000, 16000, 24000, 48000)
 LAYOUTS = (["caller", "agent"], ["caller"], ["agent"], ["mixed"])
-EVENTS = ("pause", "resume", "dtmf", "hold", "unhold")
+EVENTS = ("pause", "resume", "dtmf", "hold", "unhold", "mute", "unmute")
 MAX_MESSAGE = 64 * 1024  # the largest audio frame is 3856 bytes; start carries up to 16 KiB of options
 MAX_LISTED = 100         # violations, events and ignored messages kept per connection; all are counted
 SECRET_HEADERS = ("authorization", "cookie", "proxy-authorization")
@@ -46,6 +46,7 @@ SMALL_RCVBUF = 8192
 FRAME_MS = 20            # one seq step is at least this much of ts_ms
 DEAD_PEER_FAULTS = ("no-pong", "stall", "drop")
 ANNOUNCE = "reconnect after a pause: pause or resume event not sent right after start"
+ANNOUNCE_MUTE = "reconnect after a mute: mute or unmute event not sent right after start"
 
 
 def is_uint(value, bits=64):
@@ -88,6 +89,8 @@ class Tap:
         self.pauses = []       # closed (pause ts_ms, resume ts_ms) windows, the latest MAX_LISTED
         self.owed = []         # resume ts_ms values still waiting for their gap-flagged frame
         self.held = False      # None after a reconnect: hold changes may have been lost
+        self.muted = False     # None after a reconnect: the announced mute or unmute settles it
+        self.latest_mute = None  # (event, ts_ms) of the latest mute or unmute
 
     def captured_while_paused(self, ts_ms):
         if self.pause_ts is not None and ts_ms > self.pause_ts:
@@ -105,6 +108,7 @@ class Connection:
         self.tap = None
         self.first_after_resume = False  # the next message is the first one after a resumed start
         self.must_announce = False
+        self.must_announce_mute = False
         self.event_floor = 0   # no new event may be older than this one from an earlier connection
         self.sent_stop = False
         cert = ws.transport.get_extra_info("peercert")
@@ -182,10 +186,16 @@ class Connection:
             self.on_stop(msg)
 
     def announced(self, event):
-        """The first message that matters after a reconnect of a tap that has paused is pause or resume."""
-        if self.must_announce and event not in ("pause", "resume"):
-            self.violate(ANNOUNCE)
-        self.must_announce = False
+        """The first message that matters after a reconnect of a tap that has paused is pause or resume. Then,
+        if the tap has been muted, mute or unmute."""
+        if self.must_announce:
+            if event not in ("pause", "resume"):
+                self.violate(ANNOUNCE)
+            self.must_announce = False
+        elif self.must_announce_mute:
+            if event not in ("mute", "unmute"):
+                self.violate(ANNOUNCE_MUTE)
+            self.must_announce_mute = False
 
     def check_fields(self, what, obj, names):
         """Missing fields are violations. Unknown ones are allowed (additive changes) but reported."""
@@ -242,7 +252,7 @@ class Connection:
                 self.violate("start: resumed, but this call and tap have no unfinished connection")
             tap = self.receiver.taps[key] = Tap(msg.get("started_at"))
             if resumed is True:  # it may have paused or been held before this process saw it
-                self.first_after_resume, tap.held = True, None
+                self.first_after_resume, tap.held, tap.muted = True, None, None
         else:
             self.join(tap, msg)
         self.tap, tap.connection = tap, self
@@ -267,8 +277,9 @@ class Connection:
             self.violate(f"start: last_seq {last_seq} is behind received seq {tap.last_seq}")
         self.first_after_resume = True
         self.must_announce = tap.latest is not None
+        self.must_announce_mute = tap.latest_mute is not None
         self.event_floor = tap.event_ts
-        tap.held = None
+        tap.held = tap.muted = None
 
     def on_event(self, msg):
         event = msg.get("event")
@@ -285,7 +296,9 @@ class Connection:
                 self.violate("event: bad digit")
             if not is_uint(msg.get("duration_ms"), 32):
                 self.violate("event: bad duration_ms")
-        repeated, first = self.must_announce, self.first_after_resume
+        repeated = self.must_announce if event in ("pause", "resume") else (
+            self.must_announce_mute and event in ("mute", "unmute"))
+        first = self.first_after_resume
         self.announced(event)
         self.first_after_resume = False
         if is_uint(msg.get("ts_ms")):
@@ -301,6 +314,10 @@ class Connection:
             if ts_ms < last or (ts_ms == last and (kind, event) == ("resume", "pause")):
                 self.violate(f"event: {event} at ts_ms {ts_ms} is older than the last pause or resume (ts_ms {last})")
                 return
+        elif repeated and event in ("mute", "unmute"):
+            if ts_ms < tap.latest_mute[1]:
+                self.violate(f"event: {event} at ts_ms {ts_ms} is older than the last mute or unmute")
+                return
         elif ts_ms < self.event_floor:
             self.violate(f"event: ts_ms went back to {ts_ms} after a reconnect (was {self.event_floor})")
         tap.event_ts = max(tap.event_ts, ts_ms)
@@ -308,10 +325,12 @@ class Connection:
             self.violate(f"event: pause at ts_ms {ts_ms} is before audio already received (ts_ms {tap.last_ts})")
         if event in ("pause", "resume"):
             tap.latest = (event, ts_ms)
+        if event in ("mute", "unmute"):
+            tap.latest_mute = (event, ts_ms)
         self.change_state(event, ts_ms, repeated, first)
 
     def change_state(self, event, ts_ms, repeated, first):
-        """Pause and resume alternate, and so do hold and unhold."""
+        """Pause and resume alternate, and so do hold and unhold, and mute and unmute."""
         tap = self.tap
         if event == "pause":
             if tap.pause_ts is None or (repeated and ts_ms > tap.pause_ts):
@@ -332,6 +351,11 @@ class Connection:
             if tap.held is held:
                 self.violate("event: hold while held" if held else "event: unhold while not held")
             tap.held = held
+        elif event in ("mute", "unmute"):
+            muted = event == "mute"
+            if tap.muted is muted:  # a repeat after a reconnect finds None
+                self.violate("event: mute while muted" if muted else "event: unmute while not muted")
+            tap.muted = muted
 
     def on_stop(self, msg):
         self.check_fields("stop", msg, ("type", "reason", "frames_sent", "frames_dropped"))

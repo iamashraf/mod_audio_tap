@@ -35,7 +35,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 |---|---|---|
 | No resend. `last_seq` is the last frame written, not the last one received. | Frames in flight when a connection breaks are lost. In the drop test, audio resumed right after `last_seq`. | Code, Test |
 | Stop sends at most 1 s of queued audio, within 2 s. | The rest counts as `frames_dropped`. | Code, Test |
-| Packets too large for the tap's buffer, or a stereo codec in a mono mix, are dropped. | Counted in `format_errors`. | Code |
+| Packets too large for the tap's buffer, or a stereo codec in a mono or `mixed` tap, are dropped. | Counted in `format_errors`. | Code |
 | While the far end holds a SIP call, FreeSWITCH gives the tap no audio. | The stream skips the held time and `ts_ms` stops. Hold and unhold can carry the same `ts_ms`. | Test |
 | A start on a channel that is not answered yet pre-answers it. FreeSWITCH does this when it adds a media bug. | Start taps after answer. | Code, Test |
 | Without [freeswitch#3248](https://github.com/signalwire/freeswitch/pull/3248), a start discards inbound audio still queued on the call. | Apply the patch ([README](../README.md#freeswitch-version-and-patch)). The PR: "attaching a media bug to an already-flowing leg drops audio". | Code, Test |
@@ -46,10 +46,31 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 |---|---|---|
 | At most 20 `server_message` events per tap per second, and 500 per second across all taps. | The rest count in `server_events_dropped`. The caps count events, not bytes: 500 events at `max-message-bytes` 65536 (default) are about 32 MB/s, at 1 MiB about 500 MB/s. Lower it if event subscribers are slow. | Code, Test |
 | DTMF and hold events reach at most 16 taps on one call. | Taps beyond that get none. | Code |
-| At most 64 events wait per tap. When 64 wait, a new DTMF, hold or unhold is dropped. | A dropped hold is not reported, nor is its unhold. A dropped unhold leaves the receiver showing the call as held until a later unhold arrives. | Code, Test |
-| A pause or resume that finds 64 waiting drops the oldest DTMF. With none, it drops the two oldest hold or unhold events. With fewer than two, it drops the oldest pause or resume. | The receiver can miss a whole hold, or see a `resume` without its `pause`. | Code, Test |
+| At most 64 events wait per tap. When 64 wait, a new DTMF, hold or unhold is dropped. A pause, resume, mute or unmute always gets in. | A dropped hold is not reported, nor is its unhold. A dropped unhold leaves the receiver showing the call as held until a later unhold arrives. | Code, Test |
+| A pause, resume, mute or unmute that finds 64 waiting drops the oldest DTMF. With none, it drops the two oldest hold or unhold events. With fewer than two, the two oldest mute or unmute events. Else the oldest pause or resume. | The receiver can miss a whole hold or mute, or see a `resume` without its `pause`. | Code, Test |
 | Frames captured before a pause may still be sent after it. | Pause a moment before the sensitive part. | Code |
 | Pause applies to DTMF events when they arrive, not when the key was pressed. | A digit pressed just before resume can be sent after it. | Code |
+
+## Mute and hold in a conference
+
+Tests named here are in `test/integration/test_conference.py`. Those named `known_gap` assert the limit, so they fail if it changes.
+
+**For compliance, the application must pause the tap before it mutes the member.** The tap learns of a mute after the fact, and some mutes it never learns of.
+
+| Limit | Impact or workaround | Evidence |
+|---|---|---|
+| The tap learns of a mute from an event. Audio read before the event arrives is not silenced. | In 3 runs of 20 trials, the last speech heard was sent 8 to 40 ms **before** the mute command when idle. Under 20 busy processes it was 13 to 53 ms before (10 CPUs, one arm64 VM). Nothing sent after the command got through. This is not a bound: an event delayed longer than the media queue would leak. | Test: `known_gap_leak_after_mute` |
+| `suppress-events` with `mute-member` or `hold-member` hides mutes or holds. | The tap carries the member's real audio. Do not suppress them. | Test: `known_gap_suppressed_mute_events` |
+| `suppress-events` with `del-member` hides that a member left. | A member who leaves while muted stays silent in the tap for the rest of the call. | Test: `known_gap_suppressed_del_member` |
+| A member who joins muted with `conference_silent_entry` sends no `add-member`. | The tap carries real audio until another event says muted. | Test: `known_gap_silent_entry_joined_muted` |
+| A member muted or held before the module loads is unknown. A reload forgets every mute. | Real audio until that member's next mute or hold event. | Test: `known_gap_muted_before_module_load` |
+| `conference relate <a> <b> nospeak` is not a mute. | The tap carries the audio that `<b>` does not hear. | Test: `known_gap_relate_nospeak` |
+| Only this module's taps are silenced. `uuid_record`, eavesdrop and other media bug modules are not. | A recording of a muted member holds real audio. | Test: `known_gap_uuid_record_of_a_muted_member` (record). Code for the rest. |
+| FreeSWITCH behaviour: any media bug clears the hard mute that mod_conference set on the RTP stream. A later hard mute is refused, and removing the bug does not restore it. | The conference still leaves the member out of the mix. Other readers of the call get real audio. | Test: `known_gap_a_media_bug_clears_the_hard_mute` |
+| Mute belongs to one call UUID. A tap on the other leg of a loopback pair is not muted. | It carries the same speech on its `agent` channel. Tap the member's own leg. | Test: `known_gap_loopback_far_leg` |
+| A conference member that is a loopback leg running the app: mod_loopback passes the member's hard mute to the leg bridged to the other half of the pair. Tapping the member leg clears that far leg's hard mute. | FreeSWITCH behaviour with any media bug. The member leg's tap is silent. A tap on the far leg is not muted and carries the speech. | Test: `known_gap_tap_on_a_loopback_member_unmutes_the_far_leg` |
+| A transfer to another conference unmutes the member in FreeSWITCH. | The tap follows: it sends `unmute`. | Test: `transfer_between_conferences_while_muted` |
+| Only mod_conference mute and hold are followed. | `uuid_audio ... mute` silences the tap too, with no event. SIP hold is reported as `hold`. | Test: `uuid_audio_mute_is_silent_without_an_event` |
 
 ## Configuration and lifecycle
 

@@ -109,7 +109,15 @@ void tap_rx_free(tap_rx_t *rx);
 
 #define TAP_EVENTS_MAX 64 /* client events waiting to be sent */
 
-typedef enum { TAP_EV_PAUSE, TAP_EV_RESUME, TAP_EV_DTMF, TAP_EV_HOLD, TAP_EV_UNHOLD } tap_ev_kind_t;
+typedef enum {
+	TAP_EV_PAUSE,
+	TAP_EV_RESUME,
+	TAP_EV_DTMF,
+	TAP_EV_HOLD,
+	TAP_EV_UNHOLD,
+	TAP_EV_MUTE,
+	TAP_EV_UNMUTE
+} tap_ev_kind_t;
 
 typedef struct {
 	tap_ev_kind_t kind;
@@ -118,7 +126,18 @@ typedef struct {
 	uint32_t duration_ms;
 } tap_ev_t;
 
-/* Appends ev to the ring q of TAP_EVENTS_MAX. When full, only a pause or resume gets in, by evicting. 0 if
- * ev was dropped. Adds the number of events lost, ev or evicted, to *dropped. */
+/* Appends ev to the ring q of TAP_EVENTS_MAX. When full, only a pause, resume, mute or unmute gets in, by
+ * evicting. 0 if ev was dropped. Adds the number of events lost, ev or evicted, to *dropped. */
 int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *dropped);
+
+/* Whether a call is muted or held by a conference after one conference::maintenance event: 1 or 0. Any event
+ * that says Speak false or Hold true mutes. Only unmute-member, unhold-member, add-member and del-member
+ * unmute. *last_seq holds the Event-Sequence of the last event that set the state; older ones are ignored,
+ * as event threads can deliver them out of order. */
+int tap_mute_next(int muted, uint64_t *last_seq, const char *action, const char *speak, const char *hold, uint64_t seq);
+
+/* One frame of n samples per channel as the media bug read it, changed in place: silences the tapped leg's own
+ * (caller) audio while muted. TAP_MIX_MIXED takes interleaved caller, agent pairs and mixes them to one
+ * channel. Returns the channels left. */
+int tap_pcm_own(int16_t *pcm, size_t n, tap_mix_t mix, int muted);
 #endif

@@ -28,6 +28,7 @@ IT_SECONDS ?= 30
 IT_CONCURRENT ?= 50
 IT_SOAK ?= 0
 PYTEST_IT ?=
+IT_TESTS ?= test_module.py test_conference.py
 IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 --cap-drop ALL \
 	--security-opt no-new-privileges --read-only --tmpfs /tmp -e SSL_CERT_FILE=/it/pki/sys-ca.crt \
 	-e "IT_CRED=it-user:pa ss:7f3a9c" --sysctl net.ipv4.ip_unprivileged_port_start=53 \
@@ -62,18 +63,28 @@ lws-fail: image
 		so=$$(basename $$(ls /usr/local/lib/libwebsockets.so.[0-9]* | head -n 1)) && \
 		cc -shared -fPIC -O2 -Wall -Wextra -Werror -DLWS_SONAME="\"$$so\"" -o /out/lws_fail.so /src/lws_fail.c -ldl'
 
+# Test only: reads the RTP hard mute flag, for test_conference.py.
+MUTE_PROBE := $(CURDIR)/build/it/mod_muteprobe.so
+
+mute-probe: image
+	mkdir -p build/it
+	$(PODMAN) run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
+		cc -shared -fPIC -O2 -Wall -Werror -o /out/mod_muteprobe.so /src/mod_muteprobe.c $$(pkg-config --cflags freeswitch)'
+
 integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
-integration: image it-setup lws-fail
+integration: IT_FS_EXTRA = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
+integration: image it-setup lws-fail mute-probe
 	$(IT_FS_RUN)
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
 		--security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp -e IT_CALL_SECONDS=$(IT_SECONDS) \
 		-e IT_CONCURRENT=$(IT_CONCURRENT) -e IT_SOAK=$(IT_SOAK) \
 		-v $(IT_VOLUME):/it -v $(CURDIR)/test:/test:ro -w /test/integration $(IT_IMAGE) \
-		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) test_module.py; \
+		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) $(IT_TESTS); \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
-.PHONY: it-image it-setup lws-fail integration
+.PHONY: it-image it-setup lws-fail mute-probe integration
 
 # Every check a change must pass before review. Fuzzing, valgrind and trivy run separately.
 check: unit lint integration

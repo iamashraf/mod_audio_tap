@@ -319,14 +319,14 @@ static void test_secret_read(void)
 	assert(secret("\n", 1, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is empty"));
 }
 
-/* A full queue at a wrapping head: the kinds of spec (P R D H U), then pause and resume alternating. */
+/* A full queue at a wrapping head: the kinds of spec (P R D H U M N), then pause and resume alternating. */
 static size_t ev_fill(tap_ev_t *q, size_t head, const char *spec)
 {
 	size_t i, n = strlen(spec);
 
 	for (i = 0; i < TAP_EVENTS_MAX; i++) {
 		char c = i < n ? spec[i] : "PR"[i % 2];
-		tap_ev_t ev = {(tap_ev_kind_t)(strchr("PRDHU", c) - "PRDHU"), i, 0, 0};
+		tap_ev_t ev = {(tap_ev_kind_t)(strchr("PRDHUMN", c) - "PRDHUMN"), i, 0, 0};
 
 		q[(head + i) % TAP_EVENTS_MAX] = ev;
 	}
@@ -340,7 +340,7 @@ static void ev_case(const char *spec, tap_ev_kind_t kind, unsigned gone)
 	const size_t head = 61;
 	size_t count = ev_fill(q, head, spec), i, at = 0;
 	unsigned dropped = 0, lost = 0;
-	const int full_drop = kind != TAP_EV_PAUSE && kind != TAP_EV_RESUME;
+	const int full_drop = kind == TAP_EV_DTMF || kind == TAP_EV_HOLD || kind == TAP_EV_UNHOLD;
 
 	assert(tap_ev_push(q, head, &count, ev, &dropped) == !full_drop);
 	for (i = 0; i < TAP_EVENTS_MAX; i++) {
@@ -372,11 +372,76 @@ static void test_ev_push(void)
 	ev_case("", TAP_EV_PAUSE, 1U << 0);
 	ev_case("D", TAP_EV_DTMF, 0);
 	ev_case("D", TAP_EV_UNHOLD, 0);
+	/* mute and unmute always get in, so the receiver never ends with the wrong state */
+	ev_case("D", TAP_EV_MUTE, 1U << 0);
+	ev_case("", TAP_EV_UNMUTE, 1U << 0);
+	ev_case("PMRN", TAP_EV_PAUSE, 1U << 1 | 1U << 3); /* a mute with its unmute */
+	ev_case("MHNU", TAP_EV_PAUSE, 1U << 1 | 1U << 3); /* hold events go first, never paired with a mute */
+	ev_case("PHMR", TAP_EV_UNMUTE, 1U << 0);		  /* a lone hold and a lone mute stay */
+}
+
+/* One conference event after another on one call: state and which sequence counts. */
+static void test_mute_next(void)
+{
+	uint64_t seq = 0;
+	int m = 0;
+
+#define EV(action, speak, hold, n) (m = tap_mute_next(m, &seq, action, speak, hold, n))
+	assert(EV("add-member", "true", "false", 1) == 0);
+	assert(EV("mute-member", "false", "false", 2) == 1);
+	/* only unmute-member, unhold-member, add-member and del-member unmute */
+	assert(EV("start-talking", "true", "false", 3) == 1);
+	assert(EV("unmute-member", "true", "false", 4) == 0);
+	/* held counts as muted; unhold of a muted member stays muted */
+	assert(EV("hold-member", "true", "true", 5) == 1);
+	assert(EV("unmute-member", "true", "true", 6) == 1);
+	assert(EV("unhold-member", "false", "false", 7) == 1);
+	assert(EV("unhold-member", "true", "false", 8) == 0);
+	/* any event that says muted mutes: join muted, mute-detect */
+	assert(EV("mute-detect", "false", "false", 9) == 1);
+	assert(EV("del-member", "false", "false", 10) == 0);
+	assert(EV("add-member", "false", "false", 11) == 1);
+	/* delivered out of order: an older event is ignored */
+	assert(EV("unmute-member", "true", "false", 20) == 0);
+	assert(EV("mute-member", "false", "false", 19) == 0);
+	/* an event that changes nothing does not make an earlier mute stale */
+	assert(EV("start-talking", "true", "false", 30) == 0);
+	assert(EV("mute-member", "false", "false", 29) == 1);
+	/* events without both headers say nothing */
+	assert(EV("unmute-member", NULL, "false", 40) == 1);
+	assert(EV("unmute-member", "true", NULL, 41) == 1);
+	assert(EV(NULL, "true", "false", 42) == 1);
+#undef EV
+}
+
+/* The tapped leg's own audio in each mix. */
+static void test_pcm_own(void)
+{
+	const int16_t in[4] = {100, 200, -300, 400};
+	int16_t pcm[4];
+
+#define RUN(mix, muted) (memcpy(pcm, in, sizeof(in)), tap_pcm_own(pcm, 2, mix, muted))
+#define IS(a, b, c, d) (pcm[0] == (a) && pcm[1] == (b) && pcm[2] == (c) && pcm[3] == (d))
+	assert(RUN(TAP_MIX_STEREO, 0) == 2 && IS(100, 200, -300, 400));
+	assert(RUN(TAP_MIX_STEREO, 1) == 2 && IS(0, 200, 0, 400)); /* caller is left */
+	assert(RUN(TAP_MIX_MONO_CALLER, 0) == 1 && pcm[0] == 100 && pcm[1] == 200);
+	assert(RUN(TAP_MIX_MONO_CALLER, 1) == 1 && pcm[0] == 0 && pcm[1] == 0);
+	assert(RUN(TAP_MIX_MONO_AGENT, 1) == 1 && pcm[0] == 100 && pcm[1] == 200);
+	/* mixed comes in as caller, agent pairs and leaves as one channel */
+	assert(RUN(TAP_MIX_MIXED, 0) == 1 && pcm[0] == 300 && pcm[1] == 100);
+	assert(RUN(TAP_MIX_MIXED, 1) == 1 && pcm[0] == 200 && pcm[1] == 400);
+#undef RUN
+#undef IS
+	/* loud sums are clipped as switch_core_media_bug_read clips them */
+	pcm[0] = 30000, pcm[1] = 30000, pcm[2] = -30000, pcm[3] = -30000;
+	assert(tap_pcm_own(pcm, 2, TAP_MIX_MIXED, 0) == 1 && pcm[0] == 32767 && pcm[1] == -32768);
 }
 
 int main(void)
 {
 	test_ev_push();
+	test_mute_next();
+	test_pcm_own();
 	test_secret_read();
 	test_rate();
 	test_conf_defaults();

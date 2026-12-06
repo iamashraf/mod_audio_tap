@@ -343,31 +343,40 @@ void tap_rx_free(tap_rx_t *rx)
 	rx->len = 0;
 }
 
-/* Removes entries from a full ring: the oldest DTMF; else the two oldest hold or unhold, which alternate, so
- * the receiver's hold state still ends right; else the oldest pause or resume, never a lone hold or unhold. */
+/* Removes entries from a full ring: the oldest DTMF; else the two oldest hold or unhold; else the two oldest
+ * mute or unmute; else the oldest pause or resume. Each pair alternates, so the receiver's state still ends
+ * right, and a lone one stays. */
 static void ev_evict(tap_ev_t *q, size_t head, size_t *count)
 {
-	size_t dtmf = *count, first = *count, second = *count, pr = *count;
-	size_t skip, skip2 = *count, i, kept = 0;
+	const size_t none = *count;
+	size_t dtmf = none, pr = none, hold[2] = {none, none}, mute[2] = {none, none};
+	size_t skip, skip2 = none, i, kept = 0;
 
 	for (i = 0; i < *count; i++) {
 		tap_ev_kind_t k = q[(head + i) % TAP_EVENTS_MAX].kind;
 
 		if (k == TAP_EV_DTMF) {
-			if (dtmf == *count) { dtmf = i; }
+			if (dtmf == none) { dtmf = i; }
 		} else if (k == TAP_EV_PAUSE || k == TAP_EV_RESUME) {
-			if (pr == *count) { pr = i; }
-		} else if (first == *count) {
-			first = i;
-		} else if (second == *count) {
-			second = i;
+			if (pr == none) { pr = i; }
+		} else {
+			size_t *pair = k == TAP_EV_HOLD || k == TAP_EV_UNHOLD ? hold : mute;
+
+			if (pair[0] == none) {
+				pair[0] = i;
+			} else if (pair[1] == none) {
+				pair[1] = i;
+			}
 		}
 	}
-	if (dtmf < *count) {
+	if (dtmf < none) {
 		skip = dtmf;
-	} else if (second < *count) {
-		skip = first;
-		skip2 = second;
+	} else if (hold[1] < none) {
+		skip = hold[0];
+		skip2 = hold[1];
+	} else if (mute[1] < none) {
+		skip = mute[0];
+		skip2 = mute[1];
 	} else {
 		skip = pr;
 	}
@@ -381,7 +390,7 @@ static void ev_evict(tap_ev_t *q, size_t head, size_t *count)
 int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *dropped)
 {
 	if (*count == TAP_EVENTS_MAX) {
-		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
+		if (ev.kind == TAP_EV_DTMF || ev.kind == TAP_EV_HOLD || ev.kind == TAP_EV_UNHOLD) {
 			(*dropped)++;
 			return 0;
 		}
@@ -391,4 +400,56 @@ int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *
 	q[(head + *count) % TAP_EVENTS_MAX] = ev;
 	(*count)++;
 	return 1;
+}
+
+int tap_mute_next(int muted, uint64_t *last_seq, const char *action, const char *speak, const char *hold, uint64_t seq)
+{
+	int next, left;
+
+	if (!action || !speak || !hold || seq < *last_seq) { return muted; }
+	left = !strcmp(action, "del-member");
+	if (!left && (!strcmp(speak, "false") || !strcmp(hold, "true"))) {
+		next = 1;
+	} else if (left || !strcmp(action, "unmute-member") || !strcmp(action, "unhold-member") ||
+			   !strcmp(action, "add-member")) {
+		next = 0;
+	} else {
+		return muted;
+	}
+	*last_seq = seq;
+	return next;
+}
+
+/* The same sum as switch_core_media_bug_read makes of a bug without SMBF_STEREO. */
+static int16_t mix_sample(int32_t r, int32_t w)
+{
+	int32_t z = r + w;
+
+	if (z > INT16_MAX || z < INT16_MIN) {
+		z += r / 2;
+		z += w / 2;
+	}
+	if (z > INT16_MAX) { return INT16_MAX; }
+	return (int16_t)(z < INT16_MIN ? INT16_MIN : z);
+}
+
+int tap_pcm_own(int16_t *pcm, size_t n, tap_mix_t mix, int muted)
+{
+	size_t i;
+
+	switch (mix) {
+	case TAP_MIX_MIXED:
+		for (i = 0; i < n; i++) { pcm[i] = mix_sample(muted ? 0 : pcm[2 * i], pcm[2 * i + 1]); }
+		return 1;
+	case TAP_MIX_STEREO:
+		if (muted) {
+			for (i = 0; i < n; i++) { pcm[2 * i] = 0; }
+		}
+		return 2;
+	case TAP_MIX_MONO_CALLER:
+		if (muted) { memset(pcm, 0, n * sizeof(*pcm)); }
+		return 1;
+	default:
+		return 1;
+	}
 }

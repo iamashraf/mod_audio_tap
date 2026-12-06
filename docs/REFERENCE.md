@@ -41,6 +41,15 @@ Each value comes from the first source that has it:
 - Options: the argument, then `audio_tap_options`.
 - Authorization: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer` or `cred`. `audio_tap_bearer` must be set on the channel. A global variable of that name is ignored, with a warning, because any event socket user can read it.
 
+## Conference mute and hold
+
+While mod_conference holds a member muted or on hold, that call's own audio is silence in every tap on it. The receiver gets `mute` and `unmute` ([PROTOCOL.md](PROTOCOL.md#mute)). There is nothing to configure.
+
+- The module follows `conference::maintenance` events from the time it loads, tapped or not.
+- `Speak: false` or `Hold: true` on any of them mutes. Only `unmute-member`, `unhold-member`, `add-member` and `del-member` unmute.
+- The call, the conference and recordings are not changed.
+- Do not rely on it for compliance. `audio_tap <uuid> pause` before the member is muted ([limits](LIMITS.md#mute-and-hold-in-a-conference)).
+
 ## Config parameters
 
 Every parameter in `audio_tap.conf.xml` is optional.

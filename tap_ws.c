@@ -839,7 +839,7 @@ static void conn_failed_now(tap_t *t, const char *why)
 static void established(tap_t *t, struct lws *wsi)
 {
 	uint64_t now = now_ms();
-	int reconnect = t->established_once, announce;
+	int reconnect = t->established_once, announce, announce_mute;
 	size_t i, kept = 0;
 	cJSON *o;
 
@@ -856,11 +856,11 @@ static void established(tap_t *t, struct lws *wsi)
 	set_state(t, TAP_ST_OPEN);
 	pthread_mutex_lock(&t->mutex);
 	if (t->start_written) { tap_buffer_mark_gap(t->ring); }
-	/* At most the latest pause or resume is sent, right after start. */
+	/* At most the latest pause or resume, and the latest mute or unmute, are sent, right after start. */
 	for (i = 0; i < t->ev_count; i++) {
 		tap_ev_t ev = t->events[(t->ev_head + i) % TAP_EVENTS_MAX];
 
-		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
+		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME && ev.kind != TAP_EV_MUTE && ev.kind != TAP_EV_UNMUTE) {
 			t->events[(t->ev_head + kept) % TAP_EVENTS_MAX] = ev;
 			kept++;
 		}
@@ -870,10 +870,14 @@ static void established(tap_t *t, struct lws *wsi)
 	if (!t->start_written) { t->ever_paused = t->paused; }
 	announce = t->ever_paused;
 	t->announce_ev = t->latest_pr;
+	if (!t->start_written) { t->ever_muted = t->muted; }
+	announce_mute = t->ever_muted;
+	t->announce_mute = t->latest_mute;
 	t->last_error[0] = '\0';
 	pthread_mutex_unlock(&t->mutex);
 	t->need_start = 1;
 	t->need_announce = announce && t->opt.subprotocol == TAP_SUB_V1;
+	t->need_mute_announce = announce_mute && t->opt.subprotocol == TAP_SUB_V1;
 	o = cJSON_CreateObject();
 	if (o) {
 		cJSON_AddStringToObject(o, "url", t->url_redacted);
@@ -1007,7 +1011,7 @@ static char *build_start(tap_t *t)
 
 static char *build_event(const tap_ev_t *ev)
 {
-	static const char *const names[] = {"pause", "resume", "dtmf", "hold", "unhold"}; /* static ok: constant */
+	static const char *const names[] = {"pause", "resume", "dtmf", "hold", "unhold", "mute", "unmute"}; /* static ok */
 	char extra[64];
 
 	if (ev->kind == TAP_EV_DTMF) {
@@ -1046,6 +1050,11 @@ static int on_writeable(tap_t *t)
 	if (t->need_announce) {
 		t->need_announce = 0;
 		if (write_text(t, build_event(&t->announce_ev))) { return -1; }
+		goto next;
+	}
+	if (t->need_mute_announce) {
+		t->need_mute_announce = 0;
+		if (write_text(t, build_event(&t->announce_mute))) { return -1; }
 		goto next;
 	}
 	/* One critical section, so a resume event goes before the frames after it. */
