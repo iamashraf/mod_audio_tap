@@ -216,6 +216,19 @@ def codec_unlock_elsewhere(r):
                                                 "switch_loadable_module_create_module_interface") for f in made[0]))
 
 
+def locate_order(r):
+    """Inside one switch_core_session_perform_locate: the session hash mutex, then the session tryrdlock."""
+    if "lock order" not in r.head:
+        return False
+    first = [f for d, f in r.causes if d.startswith("Observed (incorrect) order")]
+    later = [f for d, f in r.causes if d.startswith("followed by a later acquisition")]
+    return (len(first) == 1 and len(later) == 1 and "mutex_lock" in first[0][0].fn
+            and lock_caller(first[0]).fn == "switch_core_session_perform_locate"
+            and "tryrdlock" in later[0][0].fn and has(later[0], "switch_core_session_read_lock",
+                                                       "switch_core_session_perform_locate")
+            and all(only_calls(s, "switch_core_session_perform_locate") for _, s in r.causes))
+
+
 # Each rule: (name, why, test(report, srcdir)).
 KNOWN = [
     ("c11-atomic",
@@ -290,6 +303,12 @@ KNOWN = [
      "The same holds for the module's own read lock (PROTECT_INTERFACE's parent lock, and module_lock's "
      "tryrdlock). Seen when a stop comes from a second event socket.",
      lambda r, src: api_lock_then_locate(r)),
+    ("locate-hash-then-session",
+     "switch_core_session_perform_locate takes the session hash mutex, then the session's read lock with "
+     "tryrdlock. Every session lock FreeSWITCH takes under the hash mutex is a tryrdlock "
+     "(switch_core_session.c), so a thread holding it never waits for a session and the order cannot deadlock. "
+     "Seen when a stop from a second event socket locates the call.",
+     lambda r, src: locate_order(r)),
     ("codec-interface-unlock-elsewhere",
      "switch_core_codec_init read-locks the codec interface and its module (PROTECT_INTERFACE) on the session "
      "thread that first needs the media bug codec; switch_core_media_bug_remove destroys that codec, and "

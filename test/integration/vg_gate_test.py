@@ -201,6 +201,14 @@ UNLOCK = SEP + """==1== Thread #55 unlocked lock at 0x7A24098 currently held by 
 # synthetic: the module unlocks a lock it does not hold
 UNLOCK_OURS = UNLOCK.replace("switch_core_codec_destroy (switch_core_codec.c:964)", "remove_bug (mod_audio_tap.c:516)")
 
+# real: locate's own hash mutex, then its session tryrdlock
+LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", "mutex_lock_WRK hg_intercepts.c 944",
+                        "switch_core_session_perform_locate switch_core_session.c 126", "remove_bug mod_audio_tap.c 515")
+          + stack(" followed by a later acquisition of lock at 0x1", TRY,
+                  "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81",
+                  "switch_core_session_read_lock switch_core_rwlock.c 88",
+                  "switch_core_session_perform_locate switch_core_session.c 135", "remove_bug mod_audio_tap.c 515"))
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -236,6 +244,9 @@ CASES = [
     ("module read lock then locate passes", HELGRIND + MODULE_LOCATE + SEP + END, 0),
     ("codec interface unlocked by the bug remover passes", HELGRIND + UNLOCK + SEP + END, 0),
     ("lock unlocked by the module fails", HELGRIND + UNLOCK_OURS + SEP + END, 1),
+    ("locate's hash mutex then session tryrdlock passes", HELGRIND + LOCATE + SEP + END, 0),
+    ("locate's hash mutex then a waiting session lock fails",
+     HELGRIND + LOCATE.replace("tryrdlock", "rdlock") + SEP + END, 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]
