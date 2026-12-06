@@ -91,7 +91,7 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 | Counter | Counts |
 |---|---|
 | `frames_dropped` | Audio frames lost: the buffer was full (oldest first), or they were still queued at stop. |
-| `events_dropped` | DTMF and hold events lost when 64 were queued. |
+| `events_dropped` | Events lost when 64 were queued ([limits](LIMITS.md#events-and-pause)). |
 | `dtmf_suppressed` | DTMF events that arrived while paused. Never sent. |
 | `server_events_dropped` | `server_message` events over a rate cap: 20 per second per tap, 500 per second in total. |
 | `invalid_server_messages` | Receiver messages that broke the limits in [PROTOCOL.md](PROTOCOL.md#server-messages). |

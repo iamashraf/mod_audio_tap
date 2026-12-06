@@ -319,8 +319,64 @@ static void test_secret_read(void)
 	assert(secret("\n", 1, buf, sizeof(buf), &why) == -1 && !strcmp(why, "is empty"));
 }
 
+/* A full queue at a wrapping head: the kinds of spec (P R D H U), then pause and resume alternating. */
+static size_t ev_fill(tap_ev_t *q, size_t head, const char *spec)
+{
+	size_t i, n = strlen(spec);
+
+	for (i = 0; i < TAP_EVENTS_MAX; i++) {
+		char c = i < n ? spec[i] : "PR"[i % 2];
+		tap_ev_t ev = {(tap_ev_kind_t)(strchr("PRDHU", c) - "PRDHU"), i, 0, 0};
+
+		q[(head + i) % TAP_EVENTS_MAX] = ev;
+	}
+	return TAP_EVENTS_MAX;
+}
+
+/* Pushes kind onto that queue and checks which of the first entries are gone: bit i is spec[i]. */
+static void ev_case(const char *spec, tap_ev_kind_t kind, unsigned gone)
+{
+	tap_ev_t q[TAP_EVENTS_MAX], ev = {kind, 1000, 0, 0};
+	const size_t head = 61;
+	size_t count = ev_fill(q, head, spec), i, at = 0;
+	unsigned dropped = 0, lost = 0;
+	const int full_drop = kind != TAP_EV_PAUSE && kind != TAP_EV_RESUME;
+
+	assert(tap_ev_push(q, head, &count, ev, &dropped) == !full_drop);
+	for (i = 0; i < TAP_EVENTS_MAX; i++) {
+		if (i < 32 && (gone >> i & 1)) {
+			lost++;
+		} else {
+			assert(q[(head + at++) % TAP_EVENTS_MAX].ts_ms == i);
+		}
+	}
+	if (full_drop) {
+		assert(dropped == 1 && count == TAP_EVENTS_MAX);
+	} else {
+		assert(dropped == lost && count == at + 1 && q[(head + at) % TAP_EVENTS_MAX].ts_ms == 1000);
+	}
+}
+
+static void test_ev_push(void)
+{
+	tap_ev_t q[TAP_EVENTS_MAX], ev = {TAP_EV_HOLD, 7, 0, 0};
+	size_t count = 0;
+	unsigned dropped = 0;
+
+	assert(tap_ev_push(q, 63, &count, ev, &dropped) == 1 && count == 1 && dropped == 0 && q[63].ts_ms == 7);
+	ev_case("HUDHD", TAP_EV_PAUSE, 1U << 2);			/* the oldest DTMF, not an older hold or unhold */
+	ev_case("PHRUH", TAP_EV_RESUME, 1U << 1 | 1U << 3); /* no DTMF: the oldest hold with its unhold */
+	ev_case("PUPH", TAP_EV_PAUSE, 1U << 1 | 1U << 3);	/* or unhold with the next hold */
+	ev_case("PRH", TAP_EV_PAUSE, 1U << 0);				/* a lone hold stays */
+	ev_case("U", TAP_EV_RESUME, 1U << 1);				/* a lone unhold stays */
+	ev_case("", TAP_EV_PAUSE, 1U << 0);
+	ev_case("D", TAP_EV_DTMF, 0);
+	ev_case("D", TAP_EV_UNHOLD, 0);
+}
+
 int main(void)
 {
+	test_ev_push();
 	test_secret_read();
 	test_rate();
 	test_conf_defaults();

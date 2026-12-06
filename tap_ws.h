@@ -35,7 +35,6 @@
 #include "tap_options.h"
 #include "tap_reg.h"
 
-#define TAP_EVENTS_MAX 64	/* client events waiting to be sent. Pause and resume evict DTMF and hold first. */
 #define TAP_DRAIN_FRAMES 50 /* audio sent after stop: 1 s */
 #define TAP_DRAIN_MS 2000
 #define TAP_CLOSE_MS 2000
@@ -43,15 +42,6 @@
 #define TAP_ERROR_MAX 160 /* last_error in status */
 #define TAP_TEXT_MAX 256
 #define TAP_RAW_BYTES (SWITCH_RECOMMENDED_BUFFER_SIZE * 2) /* see the bug callback */
-
-typedef enum { TAP_EV_PAUSE, TAP_EV_RESUME, TAP_EV_DTMF, TAP_EV_HOLD, TAP_EV_UNHOLD } tap_ev_kind_t;
-
-typedef struct {
-	tap_ev_kind_t kind;
-	uint64_t ts_ms;
-	char digit;
-	uint32_t duration_ms;
-} tap_ev_t;
 
 typedef enum {
 	TAP_ST_NEW,		   /* not connected yet */

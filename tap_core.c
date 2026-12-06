@@ -342,3 +342,53 @@ void tap_rx_free(tap_rx_t *rx)
 	rx->buf = NULL;
 	rx->len = 0;
 }
+
+/* Removes entries from a full ring: the oldest DTMF; else the two oldest hold or unhold, which alternate, so
+ * the receiver's hold state still ends right; else the oldest pause or resume, never a lone hold or unhold. */
+static void ev_evict(tap_ev_t *q, size_t head, size_t *count)
+{
+	size_t dtmf = *count, first = *count, second = *count, pr = *count;
+	size_t skip, skip2 = *count, i, kept = 0;
+
+	for (i = 0; i < *count; i++) {
+		tap_ev_kind_t k = q[(head + i) % TAP_EVENTS_MAX].kind;
+
+		if (k == TAP_EV_DTMF) {
+			if (dtmf == *count) { dtmf = i; }
+		} else if (k == TAP_EV_PAUSE || k == TAP_EV_RESUME) {
+			if (pr == *count) { pr = i; }
+		} else if (first == *count) {
+			first = i;
+		} else if (second == *count) {
+			second = i;
+		}
+	}
+	if (dtmf < *count) {
+		skip = dtmf;
+	} else if (second < *count) {
+		skip = first;
+		skip2 = second;
+	} else {
+		skip = pr;
+	}
+	for (i = 0; i < *count; i++) {
+		if (i == skip || i == skip2) { continue; }
+		q[(head + kept++) % TAP_EVENTS_MAX] = q[(head + i) % TAP_EVENTS_MAX];
+	}
+	*count = kept;
+}
+
+int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *dropped)
+{
+	if (*count == TAP_EVENTS_MAX) {
+		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
+			(*dropped)++;
+			return 0;
+		}
+		ev_evict(q, head, count);
+		*dropped += (unsigned)(TAP_EVENTS_MAX - *count);
+	}
+	q[(head + *count) % TAP_EVENTS_MAX] = ev;
+	(*count)++;
+	return 1;
+}

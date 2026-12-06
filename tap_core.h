@@ -106,4 +106,19 @@ void tap_rx_init(tap_rx_t *rx, size_t max);
  * and TAP_RX_MORE otherwise. Each result other than MORE starts the next message empty. */
 int tap_rx_add(tap_rx_t *rx, const void *data, size_t n, int final);
 void tap_rx_free(tap_rx_t *rx);
+
+#define TAP_EVENTS_MAX 64 /* client events waiting to be sent */
+
+typedef enum { TAP_EV_PAUSE, TAP_EV_RESUME, TAP_EV_DTMF, TAP_EV_HOLD, TAP_EV_UNHOLD } tap_ev_kind_t;
+
+typedef struct {
+	tap_ev_kind_t kind;
+	uint64_t ts_ms;
+	char digit;
+	uint32_t duration_ms;
+} tap_ev_t;
+
+/* Appends ev to the ring q of TAP_EVENTS_MAX. When full, only a pause or resume gets in, by evicting. 0 if
+ * ev was dropped. Adds the number of events lost, ev or evicted, to *dropped. */
+int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *dropped);
 #endif

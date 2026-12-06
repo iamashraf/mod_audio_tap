@@ -59,33 +59,16 @@ void tap_fire(const tap_t *t, const char *what, const char *json)
 	switch_event_fire(&event);
 }
 
-/* Caller holds t->mutex. Pause and resume evict DTMF and hold first, each other only when none is left.
- * 0 if ev was dropped. */
+/* Caller holds t->mutex. 0 if ev was dropped. */
 static int queue_event(tap_t *t, tap_ev_t ev)
 {
+	unsigned dropped = 0;
+	int queued;
+
 	if (t->opt.subprotocol != TAP_SUB_V1) { return 1; }
-	if (t->ev_count == TAP_EVENTS_MAX) {
-		size_t i;
-
-		for (i = 0; i < t->ev_count; i++) {
-			tap_ev_kind_t k = t->events[(t->ev_head + i) % TAP_EVENTS_MAX].kind;
-
-			if (k != TAP_EV_PAUSE && k != TAP_EV_RESUME) { break; }
-		}
-		if (ev.kind != TAP_EV_PAUSE && ev.kind != TAP_EV_RESUME) {
-			TAP_COUNT(t, events_dropped, 1);
-			return 0;
-		}
-		if (i == t->ev_count) { i = 0; }
-		for (; i + 1 < t->ev_count; i++) {
-			t->events[(t->ev_head + i) % TAP_EVENTS_MAX] = t->events[(t->ev_head + i + 1) % TAP_EVENTS_MAX];
-		}
-		t->ev_count--;
-		TAP_COUNT(t, events_dropped, 1);
-	}
-	t->events[(t->ev_head + t->ev_count) % TAP_EVENTS_MAX] = ev;
-	t->ev_count++;
-	return 1;
+	queued = tap_ev_push(t->events, t->ev_head, &t->ev_count, ev, &dropped);
+	if (dropped) { TAP_COUNT(t, events_dropped, dropped); }
+	return queued;
 }
 
 /* DTMF and hold on a tapped channel. Runs on an event thread. */
