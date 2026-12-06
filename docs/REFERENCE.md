@@ -97,3 +97,33 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 | `invalid_server_messages` | Receiver messages that broke the limits in [PROTOCOL.md](PROTOCOL.md#server-messages). |
 | `binary_rejected` | Binary messages from the receiver. Ignored. |
 | `format_errors` | Packets the media thread could not convert. Dropped. In `stats` only. |
+
+## Metrics
+
+`contrib/audio_tap_exporter.py` serves `stats` to Prometheus. It is a separate process that needs only Python 3.9 or later. On each scrape it logs in to the FreeSWITCH event socket and runs `audio_tap stats`.
+
+```sh
+python3 contrib/audio_tap_exporter.py --esl-password-file /etc/audio_tap/esl-password
+curl http://127.0.0.1:9282/metrics
+```
+
+**`/metrics` has no authentication and no TLS.** It listens on `127.0.0.1` by default. If you change `--host`, keep the port on a trusted network.
+
+The event socket password gives full control of FreeSWITCH. Give it in a file that only the exporter's user can read, or in `AUDIO_TAP_ESL_PASSWORD`. Set only one of the two. The exporter does not check the file's permissions.
+
+The event socket is not encrypted, so run the exporter on the FreeSWITCH host.
+
+| Option | Default |
+|---|---|
+| `--host`, `--port` | `127.0.0.1`, `9282` |
+| `--esl-host`, `--esl-port` | `127.0.0.1`, `8021` |
+| `--esl-password-file` | none |
+| `--esl-timeout` | 5 seconds for the whole login and command |
+
+Each metric is `audio_tap_` plus the `stats` field name. The fields are described under [Status and stats](#status-and-stats).
+
+- `active_taps`, `network_thread_dead` (0 or 1) and `media_us_max` are gauges.
+- All other fields are counters and end in `_total`. `media_us_total` keeps its name. Counters restart at 0 when the module is loaded again.
+- `audio_tap_up` is 0 when the login or the command fails. No other metric is sent then.
+
+Fields of probe builds and unknown fields are not exported. There are no per-call metrics.

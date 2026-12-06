@@ -30,6 +30,6 @@ receiver-test:
 		--read-only --tmpfs /tmp:exec -e HOME=/tmp -v $(CURDIR):/src:ro -w /src $(PYTHON_IMAGE) sh -c "\
 		python -m venv /tmp/venv && \
 		/tmp/venv/bin/pip install -q --disable-pip-version-check --no-cache-dir --require-hashes -r test/requirements.txt && \
-		/tmp/venv/bin/python -B -m pytest -p no:cacheprovider -q test/test_receiver.py $(PYTEST_ARGS)"
+		/tmp/venv/bin/python -B -m pytest -p no:cacheprovider -q test/test_receiver.py test/test_exporter.py $(PYTEST_ARGS)"
 
 .PHONY: base base-cached image receiver-test

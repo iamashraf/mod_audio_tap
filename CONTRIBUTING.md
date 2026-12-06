@@ -16,6 +16,7 @@ You need podman and make, because every check runs in a container. Building the 
 | `test/unit/`, `test/fuzz/` | Unit tests and fuzz targets with their seed corpora. |
 | `test/integration/` | FreeSWITCH in a container, driven over the event socket. |
 | `test/receiver.py`, `test/test_receiver.py` | The test receiver and its own tests. |
+| `contrib/audio_tap_exporter.py`, `test/test_exporter.py` | The Prometheus exporter and its self-check. |
 
 ## Checks to run
 
@@ -27,7 +28,7 @@ Run these before you send a change.
 | `make unit` | Unit tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer, against both system cJSON and FreeSWITCH's copy. |
 | `make lint` | clang-format, clang-tidy, cppcheck, gcc warnings, shellcheck, banned calls and wall clock reads. Needs the base image (`make base`). |
 | `make format` | Rewrites the sources with clang-format. |
-| `make receiver-test` | The test receiver's own tests. |
+| `make receiver-test` | The tests of the test receiver and the metrics exporter. |
 | `make integration` | The module in FreeSWITCH 1.11.4 against the test receiver. |
 
 Over TLS, the test receiver's `--slow` takes many seconds to cause backpressure, because its TLS layer reads ahead. Use it with plain `ws://`, or use `--stall-after` to fill the socket.
