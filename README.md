@@ -74,7 +74,7 @@ The fix flushes only when the mute state changes. The module cannot fix this its
   ```
 
 - The module loads and works without the patch. It cannot detect or prevent the loss.
-- Measured with 30 tap starts on one SIP call, each with 100 packets queued: 2550 packets flushed without the patch, 0 with it. An integration test also queues 60 numbered frames just before a start. With the patch they reach the tap, except any the call reads before the tap attaches. Without it they are lost.
+- A one-off manual measurement, not reproducible from this repository: 30 tap starts on one SIP call, each with 100 packets queued, flushed 2550 packets without the patch and 0 with it. The integration test `test/integration/test_module.py` queues 60 numbered frames just before a start. With the patch they reach the tap, except any the call reads before the tap attaches. Without it they are lost.
 - A start on a hard-muted channel still unmutes and flushes it.
 
 ### libwebsockets build options

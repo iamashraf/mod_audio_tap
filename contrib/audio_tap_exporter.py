@@ -4,12 +4,15 @@
 /metrics has no authentication. Keep it on loopback or a trusted network.
 """
 import argparse
+import ipaddress
 import json
 import logging
 import math
 import os
 import socket
+import stat
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -120,6 +123,34 @@ def render(stats):
     return "\n".join(out) + "\n"
 
 
+_cache_lock = threading.Lock()
+_cache = (0.0, None)
+
+
+def cached_stats(server):
+    """One ESL login at most every --cache-seconds, however many scrapes arrive. Failures are cached too."""
+    global _cache
+    with _cache_lock:
+        if time.monotonic() - _cache[0] < server.cache_seconds:
+            return _cache[1]
+        try:
+            stats = fetch_stats(server.esl_address, server.esl_password, server.esl_timeout)
+        except (OSError, ValueError, RecursionError) as e:
+            # No exception raised here quotes the password.
+            log.warning("scrape failed: %s", e if isinstance(e, OSError) else type(e).__name__ + ": " + str(e)[:100])
+            stats = None
+        _cache = (time.monotonic(), stats)
+        return stats
+
+
+def is_loopback(host):
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    return all(ipaddress.ip_address(i[4][0].split("%")[0]).is_loopback for i in infos)
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -127,13 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] != "/metrics":
             self.send_error(404)
             return
-        try:
-            stats = fetch_stats(self.server.esl_address, self.server.esl_password, self.server.esl_timeout)
-        except (OSError, ValueError, RecursionError) as e:
-            # No exception raised here quotes the password.
-            log.warning("scrape failed: %s", e if isinstance(e, OSError) else type(e).__name__ + ": " + str(e)[:100])
-            stats = None
-        body = render(stats).encode()
+        body = render(cached_stats(self.server)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -165,24 +190,34 @@ def main(argv=None):
     p.add_argument("--esl-host", default="127.0.0.1")
     p.add_argument("--esl-port", type=int, default=8021)
     p.add_argument("--esl-password-file", help=f"or set {PASSWORD_ENV}")
+    p.add_argument("--allow-cleartext-esl", action="store_true",
+                   help="allow a non-loopback --esl-host: the ESL password then crosses the network in clear text")
+    p.add_argument("--cache-seconds", type=float, default=2, help="reuse one ESL result this long (default 2)")
     p.add_argument("--esl-timeout", type=float, default=5, help="seconds for one whole ESL session")
     p.add_argument("--host", default="127.0.0.1", help="address to serve /metrics on (no authentication)")
     p.add_argument("--port", type=int, default=9282)
     args, unknown = p.parse_known_args(argv)
     if unknown:
         p.error("unrecognized arguments")
+    if not args.allow_cleartext_esl and not is_loopback(args.esl_host):
+        p.error("--esl-host is not loopback and the ESL link is clear text; pass --allow-cleartext-esl to accept that")
+    logging.basicConfig(format="%(message)s")
+    if args.allow_cleartext_esl and not is_loopback(args.esl_host):
+        log.warning("WARNING: the ESL password crosses the network in clear text to %s", args.esl_host)
     try:
         password = read_password(args.esl_password_file)
     except OSError as e:
         p.error(f"cannot read the ESL password file: {e.strerror}")
     except ValueError as e:
         p.error(str(e))
-    logging.basicConfig(format="%(message)s")
+    if args.esl_password_file and os.stat(args.esl_password_file).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        log.warning("WARNING: %s is readable by group or others; run chmod 600 on it", args.esl_password_file)
     # shortcut: a thread and an ESL session per request, add a cap if untrusted clients can ever reach the port.
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.esl_address = (args.esl_host, args.esl_port)
     server.esl_password = password
     server.esl_timeout = args.esl_timeout
+    server.cache_seconds = args.cache_seconds
     print(f"LISTENING {server.server_port}", file=sys.stderr, flush=True)
     try:
         server.serve_forever()

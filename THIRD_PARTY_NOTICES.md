@@ -14,7 +14,7 @@ The repository ships no binaries. If you publish an image built from it, you tak
 
 | File | Origin | Licence | Checked |
 |---|---|---|---|
-| `patches/freeswitch-3248.patch` | Diff of FreeSWITCH commit `c13adcc`, [pull request 3248](https://github.com/signalwire/freeswitch/pull/3248), not merged upstream, by mirceabh | MPL-1.1, not MPL-2.0. The file it changes, `src/switch_core_media.c`, states "Version: MPL 1.1". | Source (that file's header at `c13adcc`) |
+| `patches/freeswitch-3248.patch` | Diff of FreeSWITCH commit `c13adcc`, [pull request 3248](https://github.com/signalwire/freeswitch/pull/3248), not merged upstream, by mirceabh | MPL-1.1, not MPL-2.0; full text in [licences/MPL-1.1.txt](licences/MPL-1.1.txt). The file it changes, `src/switch_core_media.c`, states "Version: MPL 1.1". | Source (that file's header at `c13adcc`) |
 
 ## Runtime image
 

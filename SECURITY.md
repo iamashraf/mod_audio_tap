@@ -22,6 +22,11 @@ You get an acknowledgement in the report thread. We fix a confirmed issue, then 
 
 The module's code and its threat model. Issues in FreeSWITCH or libwebsockets go to those projects; tell us too if the module makes them worse.
 
+## Event socket and exporter
+
+- Mute silencing trusts `conference::maintenance` events. Anyone who can use `sendevent` on the event socket can forge an unmute. Keep event socket access to trusted hosts.
+- `contrib/audio_tap_exporter.py` holds an event socket password with full control. `/metrics` has no authentication. For remote scraping, use a reverse proxy with TLS and authentication. See [THREAT_MODEL.md](THREAT_MODEL.md).
+
 ## Dependencies
 
 - `versions.env` and the `Containerfile` pin FreeSWITCH, libwebsockets, sofia-sip and spandsp by commit. Base images are pinned by digest.

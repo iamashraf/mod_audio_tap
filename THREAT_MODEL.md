@@ -30,6 +30,12 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 
 ## Threats and mitigations
 
+### Event socket and exporter
+
+Mute silencing trusts `conference::maintenance` events. It does not check where an event came from. Anyone who can send events through the event socket (`sendevent`) can forge an unmute and get muted speech into the tap. `sendevent` lets the client set the subclass and any header. The module does not check `Event-Calling-Function`: FreeSWITCH adds that header after the client's own headers, and the module reads the first match, so a client can set it too. Treat event socket access as full control.
+
+`contrib/audio_tap_exporter.py` holds an event socket password that gives full control. Its `/metrics` has no authentication, so it listens on `127.0.0.1` by default. To scrape from another host, put a reverse proxy with TLS and authentication in front of it. The exporter refuses a non-loopback `--esl-host` unless you pass `--allow-cleartext-esl`, because the event socket link is clear text. Keep the password file mode `600`.
+
 ### Network attacker
 
 - TLS as in the [README](README.md#tls-and-authentication): 1.2 or later, checks always on, `ws://` only with `allow-insecure`. TLS 1.2 offers only ECDHE with an AEAD cipher, so every session has forward secrecy.
@@ -77,7 +83,8 @@ A starter cannot redirect the config `auth-bearer` or `cred`. They go only to `d
 ## Deployment checklist
 
 - Keep key and CA files in a directory only the FreeSWITCH user can write.
-- Restrict event socket access. Anyone with it can start taps and read their arguments.
+- Restrict event socket access. Anyone with it can start taps, read their arguments and forge conference mute events.
+- Run the exporter on loopback, or behind a TLS and authentication proxy. Keep its password file mode `600`.
 - Set `ssl-cacert-file` to your own CA, so only your receivers are trusted.
 - Leave `allow-insecure` off.
 - Put the token in `auth-bearer-file`, or the password in `cred-file`, with a `wss://` `default-url`. Set from the environment instead, a secret is readable with `global_getvar` and lands in `freeswitch.xml.fsxml` in the log directory.

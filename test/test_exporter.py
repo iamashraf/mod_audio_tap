@@ -39,11 +39,12 @@ def fake_esl(replies):
 def test_exporter(tmp_path):
     secret = tmp_path / "esl-password"
     secret.write_text(PASSWORD + "\n")
+    secret.chmod(0o600)
     replies = [STATS, None, b"-ERR audio_tap Command not found!\n", b"{" + b" " * 70000 + b"}"]
     with fake_esl(replies) as esl:
         proc = subprocess.Popen(
             [sys.executable, str(EXPORTER), "--port", "0", "--esl-port", str(esl.getsockname()[1]),
-             "--esl-password-file", str(secret)], stderr=subprocess.PIPE, text=True)
+             "--esl-password-file", str(secret), "--cache-seconds", "0"], stderr=subprocess.PIPE, text=True)
         try:
             url = f"http://127.0.0.1:{int(proc.stderr.readline().split()[1])}/metrics"
 
@@ -92,3 +93,58 @@ def test_password_is_not_taken_from_argv():
     result = subprocess.run([sys.executable, str(EXPORTER), f"--esl-password={PASSWORD}"],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 2 and PASSWORD not in result.stdout + result.stderr
+
+
+def start(*args, tmp_path, mode=0o600):
+    secret = tmp_path / "esl-password"
+    secret.write_text(PASSWORD + "\n")
+    secret.chmod(mode)
+    return subprocess.Popen([sys.executable, str(EXPORTER), "--port", "0", "--esl-password-file", str(secret), *args],
+                            stderr=subprocess.PIPE, text=True)
+
+
+def test_non_loopback_esl_host_is_refused_without_the_flag(tmp_path):
+    proc = start("--esl-host", "192.0.2.1", tmp_path=tmp_path)
+    err = proc.communicate(timeout=10)[1]
+    assert proc.returncode == 2 and "--allow-cleartext-esl" in err and PASSWORD not in err
+
+
+def test_cleartext_flag_warns(tmp_path):
+    proc = start("--esl-host", "192.0.2.1", "--allow-cleartext-esl", tmp_path=tmp_path)
+    try:
+        assert "crosses the network in clear text" in proc.stderr.readline()
+        assert proc.stderr.readline().startswith("LISTENING")
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=10)
+
+
+def test_group_readable_password_file_warns(tmp_path):
+    proc = start(tmp_path=tmp_path, mode=0o640)
+    try:
+        assert "readable by group or others" in proc.stderr.readline()
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=10)
+
+
+def test_concurrent_scrapes_make_one_esl_login(tmp_path):
+    with fake_esl([STATS]) as esl:  # a second login would find no session and fail the scrape
+        proc = start("--esl-port", str(esl.getsockname()[1]), tmp_path=tmp_path)
+        try:
+            url = f"http://127.0.0.1:{int(proc.stderr.readline().split()[1])}/metrics"
+            results = []
+
+            def scrape():
+                with urllib.request.urlopen(url, timeout=20) as response:
+                    results.append(response.read().decode())
+
+            threads = [threading.Thread(target=scrape) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert len(results) == 8 and all("audio_tap_up 1\n" in r for r in results)
+        finally:
+            proc.terminate()
+            proc.communicate(timeout=10)
