@@ -149,6 +149,29 @@ JLIST = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x
 JLIST_OURS = JLIST.replace("conference_jlist (mod_conference.c:1413)", "seeded_mute_state (mod_audio_tap.c:93)")
 
 
+# real (run 1): loopback's flags word, read under bug add's hard mute, written by the leg's media thread
+LOOP_FLAGS = (SEP + stack("Possible data race during read of size 4 at 0x8F857C8 by thread #20",
+                          "channel_receive_message mod_loopback.c 1129",
+                          "switch_core_session_perform_receive_message switch_core_session.c 931", *BUG_ADD)
+              + stack("This conflicts with a previous write of size 4 by thread #22",
+                      "channel_write_frame mod_loopback.c 992", "perform_write switch_core_media.c 7176")
+              + stack(" Address 0x8f857c8 is 40 bytes inside a block of size 28,672 alloc'd",
+                      "malloc vg_replace_malloc.c 446", "channel_outgoing_channel mod_loopback.c 1168"))
+# synthetic: the module writes the word
+LOOP_FLAGS_OURS = LOOP_FLAGS.replace("channel_write_frame (mod_loopback.c:992)", "start_tap (mod_audio_tap.c:781)")
+# real (run 5): sofia's shared urandom FILE buffer, shown against tap_discard's wipe from the block's last life
+STDIO = (SEP + stack("Possible data race during read of size 8 at 0x8F906E8 by thread #35",
+                     "__GI_memcpy vg_replace_strmem.c 1151", "fread iofread.c 38", "su_random64 su_uniqueid.c 371")
+         + stack("This conflicts with a previous write of size 8 by thread #14", "__GI_memset memset.S 120",
+                 "__explicit_bzero_chk explicit_bzero_chk.c 34", "explicit_bzero string_fortified.h 72",
+                 "tap_discard tap_ws.c 155", "tick tap_ws.c 1386")
+         + stack(" Address 0x8f906e8 is 8 bytes inside a block of size 4,096 alloc'd",
+                 "malloc vg_replace_malloc.c 446", "_IO_file_doallocate filedoalloc.c 101", "fread iofread.c 38",
+                 "su_random64 su_uniqueid.c 371"))
+# synthetic: a module write other than the wipe
+STDIO_OURS = STDIO.replace("tap_discard (tap_ws.c:155)", "tick (tap_ws.c:1380)")
+
+
 def invalid(head, thread=""):
     """A memory error with no module frame anywhere."""
     return thread + stack(head, "memcpy vg_replace_strmem.c 1", "switch_buffer_write switch_buffer.c 300") + "==1== \n"
@@ -253,6 +276,10 @@ CASES = [
     ("loopback tryrdlock against conference list passes", HELGRIND + JLIST + SEP + END, 0),
     ("conference mutex taken by the module fails", HELGRIND + JLIST_OURS + SEP + END, 1),
     ("loopback rdlock against conference list fails", HELGRIND + JLIST.replace("tryrdlock", "rdlock") + SEP + END, 1),
+    ("loopback flags word under hard mute passes", HELGRIND + LOOP_FLAGS + SEP + END, 0),
+    ("loopback flags word written by the module fails", HELGRIND + LOOP_FLAGS_OURS + SEP + END, 1),
+    ("sofia stdio buffer against tap wipe passes", HELGRIND + STDIO + SEP + END, 0),
+    ("sofia stdio buffer against another module write fails", HELGRIND + STDIO_OURS + SEP + END, 1),
     ("kept pool passes", MEMCHECK + KEPT_POOL + END, 0),
     ("planted leak fails", MEMCHECK + KEPT_POOL + LEAK + END, 1),
     ("free by the module, read by FreeSWITCH fails", MEMCHECK + UAF + END, 1),

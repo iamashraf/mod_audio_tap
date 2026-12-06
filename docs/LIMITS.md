@@ -87,6 +87,7 @@ A start on a conference member asks mod_conference for its state with `conferenc
 | `auth-bearer-file` and `cred-file` keep the secret out of the config and away from the event socket. Anyone who can act as the FreeSWITCH user can still read the file. Anyone who can edit the config and reload can point it at another file. | Protect the FreeSWITCH user and the config. | Code |
 | An encrypted client key is refused. | Use an unencrypted key in a protected directory. | Code |
 | The config `auth-bearer` and `cred` match hosts as written, so `localhost` and `127.0.0.1` differ. | Write the host in the start URL as in `default-url`. | Code, Test |
+| A tap on a loopback leg hits a race inside FreeSWITCH's mod_loopback: its flags word is read and changed without a common lock. Start's hard mute reads it. | No module data is involved. The tap works; the race is FreeSWITCH's. | helgrind (`loopback-flags-word` in `vg_gate.py`) |
 
 ## Secrets
 

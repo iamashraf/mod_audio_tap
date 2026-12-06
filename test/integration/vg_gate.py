@@ -210,6 +210,38 @@ def loopback_init_vs_conference_list(r):
                 and not any(f.ours for f in s[0] + s[2] + s[3]))
 
 
+def loopback_flags(r):
+    """Read in channel_receive_message under bug add's hard mute, write in mod_loopback, on its tech_pvt."""
+    stacks = [f for _, f in r.causes]
+    if not (race(r) and r.size() == 4 and len(stacks) == 2
+            and (r.alloc_by("channel_outgoing_channel") or r.alloc_by("channel_on_init"))):
+        return False
+    reads = [s for s in stacks if s[0].fn == "channel_receive_message" and s[0].file == "mod_loopback.c"
+             and has(s, "switch_core_media_hard_mute", "switch_core_media_bug_add")
+             and only_calls(s, "switch_core_media_bug_add")]
+    writes = [s for s in stacks if s[0].fn in ("channel_write_frame", "channel_on_routing")
+              and s[0].file == "mod_loopback.c" and not any(f.ours for f in s)]
+    return len(reads) == 1 and len(writes) == 1 and reads[0] is not writes[0]
+
+
+def stale_history_in_sofia_stdio(r):
+    """The access is sofia's fread from its shared /dev/urandom FILE; the shown write is tap_discard's wipe."""
+    stacks = [f for _, f in r.causes]
+    if not (race(r) and len(stacks) == 2 and r.alloc_by("_IO_file_doallocate") and r.alloc_by("su_random64")):
+        return False
+    wipe = re.compile(r"^(__GI_)?(memset|explicit_bzero|__explicit_bzero_chk)$")
+
+    def wiper(s):
+        at = next((i for i, f in enumerate(s) if f.fn == "tap_discard"), 0)
+        return at > 0 and s[at].file == "tap_ws.c" and all(wipe.match(f.fn) for f in s[:at])
+
+    def reader(s):
+        return has(s, "fread", "su_random64") and not any(f.ours for f in s)
+
+    a, b = stacks
+    return (wiper(a) and reader(b)) or (wiper(b) and reader(a))
+
+
 def module_try_lock(r):
     """Every acquisition with a module frame is module_lock's tryrdlock; every other one is FreeSWITCH's own
     interface read lock (PROTECT_INTERFACE in switch_loadable_module_get_*_interface)."""
@@ -350,6 +382,22 @@ KNOWN = [
      "by conference_member_itterator. conference_jlist takes no session lock under member_mutex. Helgrind "
      "shows the session lock at its latest acquisition, in channel_on_init.",
      lambda r, src: loopback_init_vs_conference_list(r)),
+    ("loopback-flags-word",
+     "A real race inside FreeSWITCH's mod_loopback, on loopback legs only. Its tech_pvt->flags word is read "
+     "without a lock in channel_receive_message (mod_loopback.c 1129, TFLAG_RUNNING_APP) and changed by plain "
+     "read-modify-writes in channel_on_routing (415, 423) next to locked ones (992, TFLAG_WRITE on the other "
+     "leg). The module writes nothing there: bug add's hard mute is a message to the channel.",
+     lambda r, src: loopback_flags(r)),
+    ("stale-history-in-sofia-stdio",
+     "Not a module access. sofia-sip's su_random64 freads one shared /dev/urandom FILE from every thread with "
+     "no pthread lock (su_uniqueid.c); glibc's own FILE lock orders them, and helgrind cannot see it. The "
+     "shown write is from the block's earlier life as a tap_t (47760 bytes; a 4096-byte stdio buffer reuses "
+     "part of it): helgrind's malloc handler records no access and it does not track the read() that fills "
+     "the buffer, so its history lookup returns the newest write to the address from any lifetime (hg_main.c "
+     "evh__new_mem_heap, track_post_mem_write NULL; libhb_core.c libhb_event_map_lookup). A wipe after the "
+     "buffer was allocated would need a freed tap, and tap_discard's free(t) would then be a double free, "
+     "which memcheck fails on.",
+     lambda r, src: stale_history_in_sofia_stdio(r)),
     ("module-try-read-lock",
      "The service thread holds a read lock on the module while taps exist (tap_ws.c module_lock) and takes it "
      "with tryrdlock, which never waits. The other side is FreeSWITCH's PROTECT_INTERFACE read lock on an API "
