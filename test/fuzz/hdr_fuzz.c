@@ -7,6 +7,7 @@
 /* Binary header decoder. Run with `make fuzz`. */
 #include "tap_proto.h"
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)

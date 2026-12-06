@@ -7,6 +7,7 @@
 /* Fragment reassembly of server messages, checked against a model. Run with `make fuzz`. */
 #include "tap_core.h"
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 /* Input: the limit, then fragments, each a control byte (top bit final, rest length) and its bytes. */

@@ -9,6 +9,7 @@
 #include "tap_proto.h"
 #include "tap_text.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
