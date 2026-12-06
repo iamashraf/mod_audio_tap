@@ -4,7 +4,7 @@
 
 > **Experimental.** I built this to learn. It is tested and security-checked, but has no production use yet. Try it in your own setup before you depend on it. Things may change in breaking ways.
 
-mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a WebSocket receiver, such as a speech-to-text or call analytics service. It is listen-only: it never plays audio into the call. It adds TLS and reconnect with resume. You can pause it for sensitive moments and monitor it through events.
+mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a WebSocket receiver, such as a speech-to-text or call analytics service. It is listen-only: it never plays audio into the call. It adds TLS and reconnect with resume. You can pause it for sensitive moments and monitor it through events. A tap started on a muted or held conference member starts silent.
 
 ![How mod_audio_tap streams call audio](docs/architecture.svg)
 
