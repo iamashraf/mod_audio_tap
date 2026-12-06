@@ -73,6 +73,7 @@ A start on a conference member asks mod_conference for its state with `conferenc
 | A conference member that is a loopback leg running the app: mod_loopback passes the member's hard mute to the leg bridged to the other half of the pair. Tapping the member leg clears that far leg's hard mute. | FreeSWITCH behaviour with any media bug. The member leg's tap is silent. A tap on the far leg is not muted and carries the speech. | Test: `known_gap_tap_on_a_loopback_member_unmutes_the_far_leg` |
 | A transfer to another conference unmutes the member in FreeSWITCH. | The tap follows: it sends `unmute`. | Test: `transfer_between_conferences_while_muted` |
 | Only mod_conference mute and hold are followed. | `uuid_audio ... mute` silences the tap too, with no event. SIP hold is reported as `hold`. | Test: `uuid_audio_mute_is_silent_without_an_event` |
+| The module follows conference mute and hold events from module load, tapped or not. This is so a tap that starts later knows the state. | Each event costs a session lookup and a short lock. Once per call and module load, it also takes a small allocation in the session pool, which stays until the call ends. Talking events are ignored first. | Code |
 
 ## Configuration and lifecycle
 
