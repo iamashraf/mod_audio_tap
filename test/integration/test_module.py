@@ -243,7 +243,7 @@ def test_metrics_exporter(fs, ev):
     spec = importlib.util.spec_from_file_location("audio_tap_exporter", path)
     exporter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(exporter)
-    proc = Proc([sys.executable, "-B", str(path), "--port", "0", "--esl-password-file", str(IT / "esl.pw")])
+    proc = Proc([sys.executable, "-B", str(path), "--port", "0", "--esl-password-file", str(IT / "esl.pw"), "--cache-seconds", "0"])
     try:
         def scrape():
             with urllib.request.urlopen(f"http://127.0.0.1:{proc.port}/metrics", timeout=20) as response:
