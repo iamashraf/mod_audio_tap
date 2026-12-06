@@ -10,6 +10,7 @@ on:
       - Makefile
       - "mk/**"
       - "test/**"
+      - "contrib/**"
       - "conf/**"
       - Containerfile
       - .containerignore

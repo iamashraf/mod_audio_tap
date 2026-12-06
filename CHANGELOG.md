@@ -15,6 +15,7 @@
 - Pause and resume, plus DTMF and hold events.
 - The `audio_tap` API command and dialplan application, `audio_tap::*` events, `status` and `stats`.
 - A test receiver, `test/receiver.py`.
+- A Prometheus exporter for `audio_tap stats`, `contrib/audio_tap_exporter.py` ([docs/REFERENCE.md](docs/REFERENCE.md#metrics)).
 - `make check` runs the unit tests, lint and the integration test. Lint includes shellcheck.
 - SPDX licence lines in the build files and test scripts, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - `max-taps` defaults to 200, the most taps measured in real time ([docs/LIMITS.md](docs/LIMITS.md#capacity)).
