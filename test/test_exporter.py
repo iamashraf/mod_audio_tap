@@ -76,8 +76,9 @@ def test_every_stats_field_is_exported():
     exporter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(exporter)
     source = (EXPORTER.parent.parent / "mod_audio_tap.c").read_text()
-    # Up to the probe build's block: those fields are not exported.
-    body = source.split("static char *stats_json(void)")[1].split("#ifdef TAP_PROBE")[0]
+    body = source.split("static char *stats_json(void)")[1].split("cJSON_PrintUnformatted(o)")[0]
+    # The probe build's fields are not exported.
+    body = re.sub(r"#ifdef TAP_PROBE.*?#endif", "", body, flags=re.S)
     added = re.findall(r'cJSON_Add\w+ToObject\(o,\s*"(\w+)"', body)
     # A field added any other way would not be seen by the pattern above.
     assert len(added) == len(re.findall(r"cJSON_Add", body))

@@ -19,7 +19,7 @@ MAX_BODY = 65536
 # Only these fields are exported: stats field -> (type, help). Others, such as a probe build's, are ignored.
 FIELDS = {
     "active_taps": ("gauge", "Taps running now."),
-    "connected_taps": ("gauge", "Taps with an open connection to their receiver."),
+    "connected_taps": ("gauge", "Taps whose state is connected."),
     "network_thread_dead": ("gauge", "1 if the network thread failed. Unload and load the module."),
     "taps_started": ("counter", "Taps started."),
     "taps_refused": ("counter", "Tap starts refused."),

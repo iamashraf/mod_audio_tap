@@ -95,7 +95,7 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 
 ## Status and stats
 
-`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `muted` (a conference mute or hold is silencing the call's audio), `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `network_thread_dead` (the network thread failed: unload and load the module), `active_taps`, `connected_taps` (open connections to receivers), `disconnects`, `mutes_applied`, `unmutes_applied`, `frames_silenced`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
+`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `muted` (a conference mute or hold is silencing the call's audio), `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `network_thread_dead` (the network thread failed: unload and load the module), `active_taps`, `connected_taps` (taps whose state is `connected`), `disconnects`, `mutes_applied`, `unmutes_applied`, `frames_silenced`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
 
 | Counter | Counts |
 |---|---|
@@ -142,12 +142,15 @@ Fields of probe builds and unknown fields are not exported. There are no per-cal
 
 ### What to alert on
 
-Start with these rules. Tune the times and limits to your traffic.
+Start with these rules. Tune the times and limits to your traffic. Replace `audio_tap` in `job="audio_tap"` with the name of your scrape job.
 
 ```yaml
 groups:
   - name: audio_tap
     rules:
+      - alert: AudioTapExporterDown
+        expr: up{job="audio_tap"} == 0
+        for: 2m
       - alert: AudioTapDown
         expr: audio_tap_up == 0
         for: 2m
@@ -172,7 +175,9 @@ groups:
         for: 5m
 ```
 
-- `AudioTapDown` and `AudioTapNetworkThreadDead` mean no audio is being watched or sent. Treat them as urgent.
+- `AudioTapExporterDown` means Prometheus cannot reach the exporter. No other rule can fire then.
+- `AudioTapDown` means `stats` cannot be read: FreeSWITCH is down, the login failed or the module is not loaded. Taps may still be sending.
+- `AudioTapNetworkThreadDead` means no tap sends audio. Treat it as urgent.
 - `AudioTapNoAudio` also fires if every connected tap is paused.
 - Do not alert on `audio_tap_media_us_max`. It is the highest value since load, so the alert never clears.
 - The mute counters have no rule. They cannot show a mute that the module never heard of ([limits](LIMITS.md#mute-and-hold-in-a-conference)).
