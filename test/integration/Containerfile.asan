@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# The sanitizer build's runtime libraries, for `make asan`. Built on the image that `make asan` builds first.
+# libasan loads into freeswitch as its own dependency, not through LD_PRELOAD: children would inherit that, and
+# on arm64 a preloaded shell dies with SIGILL when it runs a command (config exec-set).
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+USER root
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
+    apt-get update && apt-get install -y --no-install-recommends libasan8 libubsan1 patchelf \
+ && patchelf --add-needed libasan.so.8 /usr/local/freeswitch/bin/freeswitch \
+ && ! ldd /usr/local/freeswitch/mod/mod_audio_tap.so | grep 'not found'
+USER 10001:10001

@@ -7,6 +7,9 @@ stack: the access, the allocation and the free. For helgrind it is the accesses 
 stacks that only describe context (where a lock was created, where a block was allocated, where a thread
 was started) do not count.
 
+A memcheck invalid read, write or free, and a mismatched free, fail whatever their frames: no frame test and no
+KNOWN rule applies to them.
+
 Reports that involve the module but are known, and not caused by it, match one rule in KNOWN. Each rule
 names both sides of the report, so it cannot hide a different bug in the same function. Anything else fails
 the gate. So does a log with no module frame at all: then the run, or this parser, did not work.
@@ -17,6 +20,7 @@ from pathlib import Path
 
 OURS = re.compile(r"^(tap_\w+\.[ch]|mod_audio_tap\.c)$")
 FRAME = re.compile(r"^\s+(?:at|by) 0x[0-9A-F]+: (\S+) \((?:in (\S+)|([^:()]+):(\d+))\)")
+MEMORY_ERROR = re.compile(r"^(Invalid (read|write|free)|Mismatched free)")
 CONTEXT = re.compile(r"^\s*(Lock at 0x\w+ was first observed|Address 0x|Block was alloc)")
 
 
@@ -77,6 +81,19 @@ def source_line(src, frame):
         return (Path(src) / frame.file).read_text().splitlines()[frame.line - 1]
     except (OSError, IndexError, TypeError):
         return ""
+
+
+# The address argument of an atomic call: &name, &(t)->field, &a->b.c. Nothing indexed or dereferenced further.
+ATOMIC_ADDRESS = re.compile(r"\b(atomic_\w+)\(\s*&\(?\w+\)?(?:(?:->|\.)\w+)*")
+WAKE_NEXT = re.compile(r"\b\w+->wake_next\b")
+# shortcut: reads the line as text, so a plain global named without ->, . or [] still hides; parse C if that bites
+OTHER_ACCESS = re.compile(r"->|\[|[A-Za-z_]\w*\.[A-Za-z_]|(?:^|[=(,!&|+;{?:-]|\breturn)\s*\*\s*[\w(]")
+
+
+def only_access(line, allowed, keep="", most=99):
+    """The line has 1 to most matches of allowed, and no other access through a pointer, member or index."""
+    rest, n = allowed.subn(keep, line)
+    return 0 < n <= most and not OTHER_ACCESS.search(rest)
 
 
 def race(r):
@@ -160,11 +177,11 @@ KNOWN = [
     ("c11-atomic",
      "Both sides are C11 atomic operations in our code (tap_reg.c wake stack, ws.running). Helgrind does not "
      "model C11 atomics, which on arm64 are plain loads and stores with ordering.",
-     lambda r, src: race(r) and both(r, lambda f: f.ours and "atomic_" in source_line(src, f))),
+     lambda r, src: race(r) and both(r, lambda f: f.ours and only_access(source_line(src, f), ATOMIC_ADDRESS, r"\1"))),
     ("wake-next-handoff",
      "tap_reg_wake writes n->wake_next before its release compare-exchange on the wake stack; the service "
      "thread reads it after its acquire exchange (tap_reg_take_wakes). Ordered by C11, unseen by helgrind.",
-     lambda r, src: race(r) and both(r, lambda f: f.ours and "wake_next" in source_line(src, f))),
+     lambda r, src: race(r) and both(r, lambda f: f.ours and only_access(source_line(src, f), WAKE_NEXT, most=1))),
     ("switch-buffer-id",
      "FreeSWITCH's switch_buffer.c numbers buffers with an unlocked static counter, buffer_id++. Any two "
      "threads creating buffers race on it; the id is only a label.",
@@ -248,6 +265,9 @@ def main(log, src):
         return 1
     known, bad = {}, []
     for r in split(text):
+        if any(MEMORY_ERROR.match(line) for line in r.lines):  # memcheck may put "Thread N:" above it
+            bad.append(r)
+            continue
         if not r.ours():
             continue
         rule = next((name for name, _, test in KNOWN if test(r, src)), None)
@@ -256,7 +276,7 @@ def main(log, src):
         else:
             bad.append(r)
     for r in bad:
-        print("---- involves the module, not a known report:\n" + r.text())
+        print("---- a memory error, or involves the module and is not a known report:\n" + r.text())
     print(f"vg_gate: {len(bad)} unknown, known: {known or 'none'}")
     return 1 if bad else 0
 

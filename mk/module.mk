@@ -95,12 +95,12 @@ check: unit lint integration
 VG_IMAGE := localhost/mod_audio_tap-valgrind:$(FS_VERSION:v%=%)
 VG_DEBUG_IMAGE = $(VG_IMAGE)-debug
 VG_TOOL ?= memcheck
-VG_FLAGS_memcheck := --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite
+VG_FLAGS_memcheck := --track-origins=yes --leak-check=full --show-leak-kinds=definite,indirect,possible --errors-for-leak-kinds=definite
 VG_FLAGS_helgrind :=
 VG_FLAGS := --tool=$(VG_TOOL) $(VG_FLAGS_$(VG_TOOL)) --num-callers=30 --error-limit=no --log-file=/it/out/$(VG_TOOL).log
 
 valgrind: it-setup lws-fail
-	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg TAP_EXTRA_CFLAGS=-g -t $(VG_DEBUG_IMAGE) -f Containerfile .
+	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg 'TAP_EXTRA_CFLAGS=-g -O1 -fno-omit-frame-pointer' -t $(VG_DEBUG_IMAGE) -f Containerfile .
 	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(VG_DEBUG_IMAGE) -t $(VG_IMAGE) -f test/integration/Containerfile.valgrind test
 	$(MAKE) --no-print-directory it-fs IT_FS_IMAGE=$(VG_IMAGE) IT_PRELOAD="$(IT_PRELOAD)" \
 		IT_FS_CMD="valgrind $(VG_FLAGS) $(IT_FS_CMD) -vg"
@@ -143,6 +143,33 @@ lint-module: core-image
 		2>&1 | grep -E "^(mod_audio_tap|tap_ws)\.c:" -A2 > /tmp/glue.txt; cat /tmp/glue.txt; test ! -s /tmp/glue.txt'
 
 .PHONY: lint-module
+
+# The integration suite against an ASan and UBSan build; the first report kills FreeSWITCH. Leak checks stay
+# with memcheck: the container is killed, so LeakSanitizer would never run. The grep catches a late report.
+ASAN_IMAGE := localhost/mod_audio_tap-asan:$(FS_VERSION:v%=%)
+ASAN_CFLAGS := -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -U_FORTIFY_SOURCE
+# verify_asan_link_order=0: the preloaded lws_fail.so comes before libasan.
+ASAN_ENV := -e ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0:verify_asan_link_order=0 \
+	-e UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+
+asan:
+	$(PODMAN) build -q $(IMAGE_ARGS) --build-arg 'TAP_EXTRA_CFLAGS=$(ASAN_CFLAGS)' -t $(ASAN_IMAGE)-build -f Containerfile .
+	$(PODMAN) build -q --build-arg RUNTIME_IMAGE=$(ASAN_IMAGE)-build -t $(ASAN_IMAGE) -f test/integration/Containerfile.asan test
+	rm -f build/it/freeswitch.log
+	@rc=0; $(MAKE) --no-print-directory integration IT_FS_IMAGE=$(ASAN_IMAGE) IT_FS_EXTRA='$(ASAN_ENV)' || rc=1; \
+	if grep -aE -A40 'ERROR: [A-Za-z]*Sanitizer|:[0-9]+:[0-9]+: runtime error:' build/it/freeswitch.log; then rc=1; fi; \
+	exit $$rc
+
+.PHONY: asan
+
+# Every gate, one after another, before a merge. Stops at the first failure.
+VERIFY := base unit lint receiver-test integration helgrind valgrind asan fuzz trivy
+
+verify:
+	@set -e; for t in $(VERIFY); do echo "== verify: $$t"; $(MAKE) --no-print-directory $$t; done
+	@echo "== verify: all passed"
+
+.PHONY: verify
 
 PROBE_IMAGE := localhost/mod_audio_tap-probe:$(FS_VERSION:v%=%)
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Self-test of vg_gate.py on cut-down real reports: a planted leak and a planted race fail, known reports
-pass. Runs before the gate in `make valgrind`. Usage: vg_gate_test.py"""
+"""Self-test of vg_gate.py on cut-down real reports: a planted leak, memory errors and a planted race fail, known
+reports pass. Runs before the gate in `make valgrind`. Usage: vg_gate_test.py"""
 import contextlib
 import io
 import sys
@@ -117,6 +117,35 @@ CODEC_ORDER = (ORDER
                + stack("Required order was established by acquisition of lock at 0x1",
                        "mutex_lock_WRK hg_intercepts.c 944", "sofia_receive_message mod_sofia.c 1417")
                + stack(" followed by a later acquisition of lock at 0x2", *CODEC))
+def invalid(head, thread=""):
+    """A memory error with no module frame anywhere."""
+    return thread + stack(head, "memcpy vg_replace_strmem.c 1", "switch_buffer_write switch_buffer.c 300") + "==1== \n"
+
+
+# Real source lines, for the two rules that read them. The fixture file holds exactly these.
+SOURCE = [
+    "\tif (atomic_load(&t->finished)) { return SWITCH_FALSE; }",
+    "\t\tatomic_fetch_add(&(t)->field, tap_count_n_); \\",
+    "\tif (atomic_exchange_explicit(&n->queued, 1, memory_order_acq_rel)) { return 0; }",
+    "\t\tn->wake_next = head;",
+    "\t\ttap_node_t *next = n->wake_next;",
+    "\t\tt->plain = 1;",
+    "\tdone = n->api_refs == 0 && atomic_load_explicit(&n->released, memory_order_acquire) == TAP_HOLD_ALL &&",
+    "\tatomic_store(&t->finished, t->plain);",
+    "\tatomic_store(&t->finished, *flag);",
+    "\topen += !(atomic_load(&all[i]->released) & TAP_HOLD_BUG);",
+    "\t\tn->wake_next = head->wake_next;",
+    "\t\tn->plain = n->wake_next;",
+]
+
+
+def line_race(a, b):
+    """A race between two lines of the fixture, numbered from 1."""
+    return HELGRIND + SEP + stack("Possible data race during read of size 4 at 0x1 by thread #1",
+                                  f"one tap_x.c {a}") + stack(
+        "This conflicts with a previous write of size 4 by thread #2", f"two tap_x.c {b}") + SEP + END
+
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -129,6 +158,20 @@ CASES = [
     ("planted race fails", HELGRIND + BUFFER_ID + RACE + SEP + END, 1),
     ("originate read lock passes", HELGRIND + ORIGINATE + SEP + END, 0),
     ("module lock after originate read lock fails", HELGRIND + ORIGINATE_OURS + SEP + END, 1),
+    ("invalid read without module frames fails", MEMCHECK + KEPT_POOL + invalid("Invalid read of size 8") + END, 1),
+    ("invalid write fails", MEMCHECK + KEPT_POOL + invalid("Invalid write of size 1", "==1== Thread 3:\n") + END, 1),
+    ("invalid free fails", MEMCHECK + KEPT_POOL + invalid("Invalid free() / delete / delete[] / realloc()") + END, 1),
+    ("mismatched free fails", MEMCHECK + KEPT_POOL + invalid("Mismatched free() / delete / delete []") + END, 1),
+    ("atomic on both sides passes", line_race(1, 3), 0),
+    ("atomic through a macro passes", line_race(2, 1), 0),
+    ("atomic against a plain write fails", line_race(1, 6), 1),
+    ("plain read sharing an atomic line fails", line_race(7, 1), 1),
+    ("plain read as an atomic argument fails", line_race(8, 1), 1),
+    ("dereference as an atomic argument fails", line_race(9, 1), 1),
+    ("indexed atomic address fails", line_race(10, 1), 1),
+    ("wake_next handoff passes", line_race(4, 5), 0),
+    ("wake_next line with a second access fails", line_race(11, 5), 1),
+    ("wake_next line with another member fails", line_race(12, 5), 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]
@@ -137,11 +180,12 @@ CASES = [
 def main():
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "tap_x.c").write_text("\n".join(SOURCE) + "\n")
         for name, log, want in CASES:
             path = Path(tmp) / "log"
             path.write_text(log)
             with contextlib.redirect_stdout(io.StringIO()):
-                got = vg_gate.main(str(path), tmp)  # empty source dir: the line-reading rules never match
+                got = vg_gate.main(str(path), tmp)
             if got != want:
                 print(f"vg_gate_test: FAIL {name}: exit {got}, want {want}")
                 failed += 1

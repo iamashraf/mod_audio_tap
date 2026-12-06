@@ -1371,6 +1371,7 @@ static void tick(lws_sorted_usec_list_t *sul)
 {
 	uint64_t now = now_ms();
 	size_t count, i;
+	int running;
 
 	service_pass();
 	count = tap_reg_snapshot(&tap_globals.reg, ws.snap, TAP_MAX_TAPS_LIMIT);
@@ -1382,7 +1383,8 @@ static void tick(lws_sorted_usec_list_t *sul)
 	}
 	vhost_gc();
 	module_lock(tap_reg_count(&tap_globals.reg));
-	if (atomic_load(&ws.running)) { lws_sul_schedule(ws.ctx, 0, &ws.tick, tick, TICK_US); }
+	running = atomic_load(&ws.running);
+	if (running) { lws_sul_schedule(ws.ctx, 0, &ws.tick, tick, TICK_US); }
 }
 
 static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
@@ -1404,7 +1406,9 @@ static void *SWITCH_THREAD_FUNC service_run(switch_thread_t *thread, void *obj)
 void tap_ws_poke(void)
 {
 	/* NULL until started and after stop; its callers end before stop. */
-	if (atomic_load(&ws.running)) { lws_cancel_service(ws.ctx); }
+	const int running = atomic_load(&ws.running);
+
+	if (running) { lws_cancel_service(ws.ctx); }
 }
 
 void tap_ws_wake(tap_t *t)
