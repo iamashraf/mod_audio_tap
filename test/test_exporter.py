@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Self-check of contrib/audio_tap_exporter.py: the real CLI in a subprocess against a fake event socket."""
+import importlib.util
+import re
 import socket
 import subprocess
 import sys
@@ -66,6 +68,23 @@ def test_exporter(tmp_path):
     for reason in ("refused the password", "audio_tap stats failed", "body too long"):
         assert reason in log
     assert log.count("scrape failed") == 3 and PASSWORD not in log
+
+
+def test_every_stats_field_is_exported():
+    """Fails when stats_json() in the C source and the exporter's FIELDS differ, in either direction or in type."""
+    spec = importlib.util.spec_from_file_location("audio_tap_exporter", EXPORTER)
+    exporter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exporter)
+    source = (EXPORTER.parent.parent / "mod_audio_tap.c").read_text()
+    # Up to the probe build's block: those fields are not exported.
+    body = source.split("static char *stats_json(void)")[1].split("#ifdef TAP_PROBE")[0]
+    added = re.findall(r'cJSON_Add\w+ToObject\(o,\s*"(\w+)"', body)
+    # A field added any other way would not be seen by the pattern above.
+    assert len(added) == len(re.findall(r"cJSON_Add", body))
+    assert sorted(added) == sorted(exporter.FIELDS)
+    gauges = {name for name, (kind, _) in exporter.FIELDS.items() if kind == "gauge"}
+    assert gauges == {"active_taps", "connected_taps", "network_thread_dead", "media_us_max"}
+    assert {kind for kind, _ in exporter.FIELDS.values()} == {"gauge", "counter"}
 
 
 def test_password_is_not_taken_from_argv():

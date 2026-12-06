@@ -95,7 +95,7 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 
 ## Status and stats
 
-`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `network_thread_dead` (the network thread failed: unload and load the module), `active_taps`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
+`status` gives `name`, `state` (`connecting`, `connected`, `reconnecting`, `stopping`, `stopped`), `paused`, `muted` (a conference mute or hold is silencing the call's audio), `url`, `subprotocol`, `rate`, `channels`, `started_at`, `buffered_frames`, `last_error`, `last_ping_rtt_ms`, `frames_sent`, `bytes_sent`, `reconnects`, `server_messages` and the counters below. `stats` gives module totals of the same counters, plus `network_thread_dead` (the network thread failed: unload and load the module), `active_taps`, `connected_taps` (open connections to receivers), `disconnects`, `mutes_applied`, `unmutes_applied`, `frames_silenced`, `taps_started`, `taps_refused`, `connect_failures`, `ping_timeouts`, `server_stops`, `format_errors`, and the time spent in the media callback (`media_calls`, `media_us_total`, `media_us_max`).
 
 | Counter | Counts |
 |---|---|
@@ -106,6 +106,9 @@ An unknown, repeated or out-of-range parameter stops the module from loading. At
 | `invalid_server_messages` | Receiver messages that broke the limits in [PROTOCOL.md](PROTOCOL.md#server-messages). |
 | `binary_rejected` | Binary messages from the receiver. Ignored. |
 | `format_errors` | Packets the media thread could not convert. Dropped. In `stats` only. |
+| `disconnects` | Open connections lost. `reconnects` counts only the ones that came back. In `stats` only. |
+| `mutes_applied`, `unmutes_applied` | Conference mute and unmute changes applied to a tap, one per tap. A tap started on a muted call counts one mute. In `stats` only. |
+| `frames_silenced` | 20 ms frames built while the call was muted, with the caller audio set to silence. Not counted while paused or in `mono-agent`. In `stats` only. |
 
 ## Metrics
 
@@ -131,8 +134,45 @@ The event socket is not encrypted, so run the exporter on the FreeSWITCH host.
 
 Each metric is `audio_tap_` plus the `stats` field name. The fields are described under [Status and stats](#status-and-stats).
 
-- `active_taps`, `network_thread_dead` (0 or 1) and `media_us_max` are gauges.
+- `active_taps`, `connected_taps`, `network_thread_dead` (0 or 1) and `media_us_max` are gauges.
 - All other fields are counters and end in `_total`. `media_us_total` keeps its name. Counters restart at 0 when the module is loaded again.
 - `audio_tap_up` is 0 when the login or the command fails. No other metric is sent then.
 
 Fields of probe builds and unknown fields are not exported. There are no per-call metrics.
+
+### What to alert on
+
+Start with these rules. Tune the times and limits to your traffic.
+
+```yaml
+groups:
+  - name: audio_tap
+    rules:
+      - alert: AudioTapDown
+        expr: audio_tap_up == 0
+        for: 2m
+      - alert: AudioTapNetworkThreadDead
+        expr: audio_tap_network_thread_dead == 1
+      - alert: AudioTapNotConnected
+        expr: audio_tap_active_taps - audio_tap_connected_taps > 0.1 * audio_tap_active_taps
+        for: 5m
+      - alert: AudioTapNoAudio
+        expr: audio_tap_connected_taps > 0 and rate(audio_tap_frames_sent_total[5m]) == 0
+        for: 5m
+      - alert: AudioTapAudioLost
+        expr: increase(audio_tap_frames_dropped_total[5m]) > 0 or increase(audio_tap_format_errors_total[5m]) > 0
+      - alert: AudioTapStartsRefused
+        expr: increase(audio_tap_taps_refused_total[5m]) > 0
+      - alert: AudioTapConnectionTrouble
+        expr: increase(audio_tap_disconnects_total[5m]) > 5 or increase(audio_tap_connect_failures_total[5m]) > 5
+      - alert: AudioTapEventsLost
+        expr: increase(audio_tap_events_dropped_total[5m]) > 0
+      - alert: AudioTapSlowMediaCallback
+        expr: rate(audio_tap_media_us_total[5m]) / rate(audio_tap_media_calls_total[5m]) > 1000
+        for: 5m
+```
+
+- `AudioTapDown` and `AudioTapNetworkThreadDead` mean no audio is being watched or sent. Treat them as urgent.
+- `AudioTapNoAudio` also fires if every connected tap is paused.
+- Do not alert on `audio_tap_media_us_max`. It is the highest value since load, so the alert never clears.
+- The mute counters have no rule. They cannot show a mute that the module never heard of ([limits](LIMITS.md#mute-and-hold-in-a-conference)).

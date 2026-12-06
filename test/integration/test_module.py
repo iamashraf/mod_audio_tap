@@ -7,6 +7,7 @@ plays a 1000 Hz tone (agent, right). Every receiver run must end with zero proto
 """
 import base64
 import collections
+import importlib.util
 import json
 import math
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid as uuidlib
 import wave
 from pathlib import Path
@@ -172,6 +174,7 @@ def exists(fs, uuid):
 
 def no_taps(fs, timeout=15):
     wait_for(lambda: stats(fs)["active_taps"] == 0, timeout, what="all taps freed")
+    assert stats(fs)["connected_taps"] == 0
 
 
 def clean(summary):
@@ -232,6 +235,38 @@ def reset(fs):
     configure(fs)
     no_taps(fs)
 
+
+
+def test_metrics_exporter(fs, ev):
+    """contrib/audio_tap_exporter.py against the real event socket: /metrics follows one tap."""
+    path = HERE.parent.parent / "contrib" / "audio_tap_exporter.py"
+    spec = importlib.util.spec_from_file_location("audio_tap_exporter", path)
+    exporter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exporter)
+    proc = Proc([sys.executable, "-B", str(path), "--port", "0", "--esl-password-file", str(IT / "esl.pw")])
+    try:
+        def scrape():
+            with urllib.request.urlopen(f"http://127.0.0.1:{proc.port}/metrics", timeout=20) as response:
+                text = response.read().decode()
+            return dict(line.split() for line in text.splitlines() if not line.startswith("#"))
+
+        rx = receiver("metrics")
+        uuid = call(fs)
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        ev.wait("connect", uuid)
+        assert status(fs, uuid)["muted"] is False
+        live = scrape()
+        assert live["audio_tap_up"] == "1"
+        assert live["audio_tap_active_taps"] == "1" and live["audio_tap_connected_taps"] == "1"
+        # Every field of the running module is known; "probe" is only in probe builds.
+        assert set(stats(fs)) - {"probe"} == set(exporter.FIELDS)
+        assert len(live) == len(exporter.FIELDS) + 1
+        hangup(fs, uuid)
+        no_taps(fs)
+        assert scrape()["audio_tap_connected_taps"] == "0"
+        clean(rx.stop())
+    finally:
+        proc.kill()
 
 
 def test_version_and_usage(fs):

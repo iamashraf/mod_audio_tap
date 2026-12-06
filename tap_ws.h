@@ -162,8 +162,10 @@ typedef struct {
 	atomic_uint_fast64_t dtmf_suppressed, ping_timeouts, drain_dropped;
 	atomic_uint_fast64_t format_errors; /* frames the media thread could not convert, dropped */
 	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */
-	atomic_int_fast64_t last_started_us;							/* keeps started_at unique */
-	uint64_t mute_epoch; /* set at load: older tap_mute_t on a channel are not ours */
+	atomic_uint_fast64_t mutes_applied, unmutes_applied, frames_silenced, disconnects;
+	atomic_int connected_taps;			 /* taps in TAP_ST_OPEN */
+	atomic_int_fast64_t last_started_us; /* keeps started_at unique */
+	uint64_t mute_epoch;				 /* set at load: older tap_mute_t on a channel are not ours */
 } tap_globals_t;
 
 extern tap_globals_t tap_globals;

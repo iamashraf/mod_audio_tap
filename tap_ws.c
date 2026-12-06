@@ -179,6 +179,9 @@ const char *tap_state_name(const tap_t *t)
 
 static void set_state(tap_t *t, tap_state_t s)
 {
+	if ((s == TAP_ST_OPEN) != (t->state == TAP_ST_OPEN)) {
+		atomic_fetch_add(&tap_globals.connected_taps, s == TAP_ST_OPEN ? 1 : -1);
+	}
 	t->state = s;
 	pthread_mutex_lock(&t->mutex);
 	t->pub_state = s;
@@ -800,6 +803,7 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 	set_error(t, reason);
 	t->failures++;
 	if (was_open) {
+		atomic_fetch_add(&tap_globals.disconnects, 1);
 		fire_obj(t, "disconnect", obj_reason(reason));
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
 						  "audio_tap %s disconnected from %s: %s\n", t->node.name, t->url_redacted, reason);
