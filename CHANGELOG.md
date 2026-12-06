@@ -43,6 +43,8 @@
 - Options text that failed to parse left copies of its token in freed memory. JSON is now checked strictly (RFC 8259) before cJSON sees it, so cJSON only parses text it accepts, and that tree is wiped. Control characters inside strings and lone surrogates are now refused.
 - A reload that timed out answered `-ERR` but could still apply its TLS files later, and its config stayed in memory. It now changes nothing, and its config is wiped and freed.
 - The client key, certificate and CA file are read from the file that was checked, not opened again by path. A FIFO given as any file param is refused at once instead of hanging the load or reload.
+- A start whose media bug could not be added answered `-ERR`, yet its tap could connect to the receiver and fire `connect`, then `stopped`. A tap now connects only once its bug is added, and a refused start fires no event.
+- `audio_tap reload` after the network thread failed waited 5 seconds and blamed a timeout. It now refuses at once and says the thread failed.
 - A slow DNS lookup no longer stalls every tap. Host names are looked up on 4 threads of the module's own, and every new connection looks the name up again. The certificate check, SNI and Host header still use the name from the URL.
 
 ### Changed
