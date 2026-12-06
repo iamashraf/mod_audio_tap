@@ -172,6 +172,33 @@ def sip_codec_lock(r):
                 and not any(f.ours for f in s[0] + s[2] + s[3]))
 
 
+def module_try_lock(r):
+    """Every acquisition with a module frame is module_lock's tryrdlock; every other one is FreeSWITCH's own
+    interface read lock (PROTECT_INTERFACE in switch_loadable_module_get_*_interface)."""
+    if "lock order" not in r.head:
+        return False
+    stacks = [f for _, f in r.causes]
+    ours = [s for s in stacks if any(f.ours for f in s)]
+    theirs = [s for s in stacks if s not in ours]
+    return bool(ours and theirs) and all(
+        "tryrdlock" in s[0].fn and getattr(lock_caller(s), "fn", None) == "module_lock" for s in ours) and all(
+        "rdlock" in s[0].fn and any(re.fullmatch(r"switch_loadable_module_get_\w+_interface", f.fn) for f in s)
+        and not any(f.ours for f in s) for s in theirs)
+
+
+def api_lock_then_locate(r):
+    if "lock order" not in r.head:
+        return False
+    first = [f for d, f in r.causes if d.startswith("Observed (incorrect) order")]
+    later = [f for d, f in r.causes if d.startswith("followed by a later acquisition")]
+    return (len(first) >= 1 and "rdlock" in first[0][0].fn
+            and has(first[0], "switch_loadable_module_get_api_interface", "switch_api_execute")
+            and not any(f.ours for f in first[0])
+            and len(later) >= 1 and has(later[0], "switch_core_session_perform_locate")
+            and only_calls(later[0], "switch_core_session_perform_locate")
+            and all(not any(f.ours for f in s) for s in first[1:] + later[1:]))
+
+
 # Each rule: (name, why, test(report, srcdir)).
 KNOWN = [
     ("c11-atomic",
@@ -233,6 +260,18 @@ KNOWN = [
      "originate's read lock is released on another thread, so helgrind still counts it as held when "
      "switch_core_media_bug_add reaches mod_sofia's mutex.",
      lambda r, src: sip_codec_lock(r)),
+    ("module-try-read-lock",
+     "The service thread holds a read lock on the module while taps exist (tap_ws.c module_lock) and takes it "
+     "with tryrdlock, which never waits. The other side is FreeSWITCH's PROTECT_INTERFACE read lock on an API "
+     "call (stop from a second event socket). Writers of these locks are only unload's trywrlock and "
+     "trywrlock_timeout (switch_loadable_module.c), which never wait either, so no cycle can block.",
+     lambda r, src: module_try_lock(r)),
+    ("api-lock-then-locate",
+     "switch_api_execute holds the API interface read lock for the whole command, and a command that names a "
+     "call locates it (session hash mutex, then the session tryrdlock). The interface lock is only write-taken "
+     "by unload's trywrlock_timeout, which waits for nothing while it holds it, so the order cannot deadlock. "
+     "Seen when a stop comes from a second event socket.",
+     lambda r, src: api_lock_then_locate(r)),
     ("vg-kept-module-pool",
      "The service thread's pool comes from the module pool (tap_ws_start). With -vg FreeSWITCH keeps module "
      "pools at shutdown (switch_loadable_module.c do_shutdown, SCF_VG), so memcheck calls it possibly lost.",

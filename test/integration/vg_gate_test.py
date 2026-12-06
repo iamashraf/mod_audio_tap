@@ -159,6 +159,25 @@ FLAGS = (SEP + stack("Possible data race during read of size 4 at 0xDB1C260 by t
 # synthetic: the same word written by the module itself
 FLAGS_OURS = FLAGS.replace("switch_core_media_bug_remove (switch_core_media_bug.c:1380)", "remove_bug (mod_audio_tap.c:515)")
 
+# real (stop from a second event socket): the service thread's module tryrdlock against an API call's read locks
+API_LOCK = ("pthread_rwlock_rdlock_WRK hg_intercepts.c 2483",
+            "switch_loadable_module_get_api_interface switch_loadable_module.c 2773",
+            "switch_api_execute switch_loadable_module.c 3153")
+MODULE_TRY = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", TRY,
+                            "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81", "module_lock tap_ws.c 1362",
+                            "tick tap_ws.c 1385")
+              + stack(" followed by a later acquisition of lock at 0x1", *API_LOCK))
+# synthetic: the module waits for the lock instead
+MODULE_WAIT = MODULE_TRY.replace("pthread_rwlock_tryrdlock_WRK", "pthread_rwlock_rdlock_WRK")
+# real: the API interface read lock, then the stop's locate
+API_LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", *API_LOCK)
+              + stack(" followed by a later acquisition of lock at 0x1", "mutex_lock_WRK hg_intercepts.c 944",
+                      "switch_core_session_perform_locate switch_core_session.c 126", "remove_bug mod_audio_tap.c 515",
+                      "request_stop mod_audio_tap.c 529"))
+# synthetic: the later lock is the module's own
+API_OURS = API_LOCATE.replace("switch_core_session_perform_locate (switch_core_session.c:126)",
+                              "tap_reg_add (tap_reg.c:60)")
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -187,6 +206,10 @@ CASES = [
     ("wake_next line with another member fails", line_race(12, 5), 1),
     ("session flags word on the session thread passes", HELGRIND + FLAGS + SEP + END, 0),
     ("session flags word written by the module fails", HELGRIND + FLAGS_OURS + SEP + END, 1),
+    ("module tryrdlock against an API read lock passes", HELGRIND + MODULE_TRY + SEP + END, 0),
+    ("module rdlock against an API read lock fails", HELGRIND + MODULE_WAIT + SEP + END, 1),
+    ("API read lock then locate passes", HELGRIND + API_LOCATE + SEP + END, 0),
+    ("API read lock then a module lock fails", HELGRIND + API_OURS + SEP + END, 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]
