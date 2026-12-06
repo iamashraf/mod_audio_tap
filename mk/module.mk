@@ -86,6 +86,12 @@ integration: image it-setup lws-fail mute-probe
 
 .PHONY: it-image it-setup lws-fail mute-probe integration
 
+# The thread pairs behind the helgrind reports, driven at the same moment many times (test_stress.py).
+stress:
+	$(MAKE) --no-print-directory integration IT_TESTS=test_stress.py PYTEST_IT=-s
+
+.PHONY: stress
+
 # Every check a change must pass before review. Fuzzing, valgrind and trivy run separately.
 check: unit lint integration
 
@@ -163,7 +169,7 @@ asan:
 .PHONY: asan
 
 # Every gate, one after another, before a merge. Stops at the first failure.
-VERIFY := base unit lint receiver-test integration helgrind valgrind asan fuzz trivy
+VERIFY := base unit lint receiver-test integration stress helgrind valgrind asan fuzz trivy
 
 verify:
 	@set -e; for t in $(VERIFY); do echo "== verify: $$t"; $(MAKE) --no-print-directory $$t; done
