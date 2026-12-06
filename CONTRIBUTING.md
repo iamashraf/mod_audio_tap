@@ -70,6 +70,6 @@ New message types and fields keep version 1, because receivers ignore what they 
 ## Submitting changes
 
 - One topic per pull request. Each commit message says what changed, why, and how you checked it.
-- CI does not run on pull requests. It runs on pushes to `main` that change code, tests, build files or config. Run `make check` and `make receiver-test` yourself, and say in the pull request which checks you ran and their results.
+- CI does not run on pull requests. It runs on pushes to `main` that change code, tests, build files or config. Run `make verify` yourself, and say in the pull request which checks you ran and their results.
 
 Contributions are licensed under the [MPL-2.0](LICENSE), the license of this project.
