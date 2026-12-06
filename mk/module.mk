@@ -34,7 +34,7 @@ IT_FS_RUN = $(PODMAN) run -d --name $(IT_FS) --network none --user 10001:10001 -
 	-e "IT_CRED=it-user:pa ss:7f3a9c" --sysctl net.ipv4.ip_unprivileged_port_start=53 \
 	$(if $(IT_RESOLV),-v $(IT_RESOLV):/etc/resolv.conf:ro) \
 	$(foreach d,db log run recordings cache storage,--tmpfs /usr/local/freeswitch/$(d):mode=1777) \
-	-v $(IT_VOLUME):/it $(IT_PRELOAD) $(IT_FS_EXTRA) $(IT_FS_IMAGE) $(IT_FS_CMD)
+	-v $(IT_VOLUME):/it $(IT_PRELOAD) $(IT_FS_EXTRA) $(IT_PROBE_MOUNT) $(IT_FS_IMAGE) $(IT_FS_CMD)
 IT_FS_IMAGE ?= $(RUNTIME_IMAGE)
 IT_RESOLV ?= $(CURDIR)/build/it/resolv.conf
 IT_FS_CMD ?= freeswitch -nonat -nf -nort -c -conf /it/conf -log /usr/local/freeswitch/log -db /usr/local/freeswitch/db
@@ -73,7 +73,7 @@ mute-probe: image
 		cc -shared -fPIC -O2 -Wall -Werror -o /out/mod_muteprobe.so /src/mod_muteprobe.c $$(pkg-config --cflags freeswitch)'
 
 integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
-integration: IT_FS_EXTRA = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
+integration: IT_PROBE_MOUNT = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
 integration: image it-setup lws-fail mute-probe
 	$(IT_FS_RUN)
 	mkdir -p build/it
