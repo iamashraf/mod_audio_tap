@@ -14,6 +14,7 @@
 - Reconnect with backoff, and resume with `last_seq`.
 - Pause and resume, plus DTMF and hold events.
 - While mod_conference holds a member muted or on hold, the tap sends silence for that call's own audio and the events `mute` and `unmute` ([limits](docs/LIMITS.md#mute-and-hold-in-a-conference)). A `mixed` tap now mixes the two sides in the module, with FreeSWITCH's own formula.
+- A tap start on a conference member asks mod_conference whether the member is muted or held. This covers mutes and holds made before the start: before the module loaded or reloaded, on a silent join, or with their events suppressed.
 - The `audio_tap` API command and dialplan application, `audio_tap::*` events, `status` and `stats`.
 - A test receiver, `test/receiver.py`.
 - A Prometheus exporter for `audio_tap stats`, `contrib/audio_tap_exporter.py` ([docs/REFERENCE.md](docs/REFERENCE.md#metrics)).

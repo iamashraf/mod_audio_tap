@@ -136,6 +136,10 @@ int tap_ev_push(tap_ev_t *q, size_t head, size_t *count, tap_ev_t ev, unsigned *
  * as event threads can deliver them out of order. */
 int tap_mute_next(int muted, uint64_t *last_seq, const char *action, const char *speak, const char *hold, uint64_t seq);
 
+/* Whether mod_conference's json_list text shows member uuid muted or held: 1 or 0. -1 when it does not say:
+ * not JSON (an -ERR reply), no such member, or no flags. */
+int tap_conf_muted(const char *json, const char *uuid);
+
 /* One frame of n samples per channel as the media bug read it, changed in place: silences the tapped leg's own
  * (caller) audio while muted. TAP_MIX_MIXED takes interleaved caller, agent pairs and mixes them to one
  * channel. Returns the channels left. */

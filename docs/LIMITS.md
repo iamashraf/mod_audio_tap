@@ -57,13 +57,15 @@ Tests named here are in `test/integration/test_conference.py`. Those named `know
 
 **For compliance, the application must pause the tap before it mutes the member.** The tap learns of a mute after the fact, and some mutes it never learns of.
 
+A start on a conference member asks mod_conference for its state with `conference <name> json_list compact`. So a tap started after a mute or hold is silent from `ts_ms` 0. Event socket listeners see that command as an `API` event. If the conference gives no answer, the start still works and uses what events have told the module.
+
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
 | The tap learns of a mute from an event. Audio read before the event arrives is not silenced. | In 3 runs of 20 trials, the last speech heard was sent 8 to 40 ms **before** the mute command when idle. Under 20 busy processes it was 13 to 53 ms before (10 CPUs, one arm64 VM). Nothing sent after the command got through. This is not a bound: an event delayed longer than the media queue would leak. | Test: `known_gap_leak_after_mute` |
-| `suppress-events` with `mute-member` or `hold-member` hides mutes or holds. | The tap carries the member's real audio. Do not suppress them. | Test: `known_gap_suppressed_mute_events` |
+| `suppress-events` with `mute-member` or `hold-member` also hides `unmute` or `unhold`. The tap learns of changes only at a tap start. | A mute after the start leaves real audio in the tap. A member muted at the start stays silent after unmute. Both last until another event or tap start on the call. Do not suppress them. | Test: `known_gap_suppressed_mute_events` |
+| A tap start on a member waits for conference locks. FreeSWITCH can hold them while it fires an event, and firing waits when the event queue is full. | A start from an in-process event handler (such as a Lua hook) could deadlock if the queue is full. Start taps with `bgapi` or the event socket from such handlers. | Code |
 | `suppress-events` with `del-member` hides that a member left. | A member who leaves while muted stays silent in the tap for the rest of the call. | Test: `known_gap_suppressed_del_member` |
-| A member who joins muted with `conference_silent_entry` sends no `add-member`. | The tap carries real audio until another event says muted. | Test: `known_gap_silent_entry_joined_muted` |
-| A member muted or held before the module loads is unknown. A reload forgets every mute. | Real audio until that member's next mute or hold event. | Test: `known_gap_muted_before_module_load` |
+| A member who joins muted with `conference_silent_entry` sends no `add-member`. A tap started before the member is in the conference has nothing to ask. | That tap carries real audio until another event or tap start says muted. Start the tap after the join. | Code. A start after the join is silent: test `silent_entry_joined_muted` |
 | `conference relate <a> <b> nospeak` is not a mute. | The tap carries the audio that `<b>` does not hear. | Test: `known_gap_relate_nospeak` |
 | Only this module's taps are silenced. `uuid_record`, eavesdrop and other media bug modules are not. | A recording of a muted member holds real audio. | Test: `known_gap_uuid_record_of_a_muted_member` (record). Code for the rest. |
 | FreeSWITCH behaviour: any media bug clears the hard mute that mod_conference set on the RTP stream. A later hard mute is refused, and removing the bug does not restore it. | The conference still leaves the member out of the mix. Other readers of the call get real audio. | Test: `known_gap_a_media_bug_clears_the_hard_mute` |
