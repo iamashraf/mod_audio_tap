@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 1: How one tap works</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, lesson 1 of 4</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="0001-how-a-tap-works.html" aria-current="page">1. How one tap works</a></li>
+<li><a href="0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="../reference/c-for-this-repo.html">C for this repo</a></li>
+<li><a href="../reference/lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>How one tap works</h1>
+<p class="lede">Win for this lesson: you can say which thread does each step of one call's audio, and why the call never waits on the tap.</p>
+
+<h2>1. The idea in one picture</h2>
+<p>A <b>media bug</b> is FreeSWITCH's way to let a module listen to a call. FreeSWITCH calls our function every time it reads audio. A <b>tap</b> is our name for one media bug plus its connection to one receiver.</p>
+<figure class="diagram">
+<svg viewBox="0 0 520 340" role="img" aria-labelledby="l1-title l1-desc">
+<title id="l1-title">How one tap moves audio</title>
+<desc id="l1-desc">Inside the call, on the media thread of the call: FreeSWITCH reads 20 ms of caller audio and runs the bug callback. The bug callback copies under the tap lock into capture, and capture puts it in the ring buffer. On another thread, one lws service thread reads the ring and does the WebSocket write to the receiver.</desc>
+<defs><marker id="l1-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="dg-head" d="M0 0 L8 4 L0 8 z"/></marker></defs>
+<text class="dg-lane" x="110" y="20" text-anchor="middle">Inside the call</text>
+<text class="dg-label" x="110" y="36" text-anchor="middle">media thread</text>
+<text class="dg-lane" x="410" y="20" text-anchor="middle">On another thread</text>
+<text class="dg-label" x="410" y="36" text-anchor="middle">lws service thread</text>
+<line class="dg-split" x1="260" y1="8" x2="260" y2="268"/>
+<rect class="dg-box" x="20" y="48" width="180" height="36"/><text class="dg-name" x="110" y="71" text-anchor="middle">caller audio</text>
+<rect class="dg-box" x="20" y="128" width="180" height="36"/><text class="dg-name" x="110" y="151" text-anchor="middle">bug callback</text>
+<rect class="dg-box" x="20" y="208" width="180" height="36"/><text class="dg-name" x="110" y="231" text-anchor="middle">capture</text>
+<rect class="dg-box" x="320" y="48" width="180" height="36"/><text class="dg-name" x="410" y="71" text-anchor="middle">receiver</text>
+<rect class="dg-box" x="320" y="128" width="180" height="36"/><text class="dg-name" x="410" y="151" text-anchor="middle">WebSocket write</text>
+<rect class="dg-key" x="180" y="284" width="160" height="36"/><text class="dg-name" x="260" y="307" text-anchor="middle">ring buffer</text>
+<path class="dg-line" d="M110 84 V127" marker-end="url(#l1-arrow)"/>
+<text class="dg-label" x="118" y="102" text-anchor="start">FreeSWITCH reads</text>
+<text class="dg-label" x="118" y="118" text-anchor="start">20 ms of audio</text>
+<path class="dg-line" d="M110 164 V207" marker-end="url(#l1-arrow)"/>
+<text class="dg-label" x="118" y="182" text-anchor="start">copy under</text>
+<text class="dg-label" x="118" y="198" text-anchor="start">the tap lock</text>
+<path class="dg-line" d="M110 244 V302 H179" marker-end="url(#l1-arrow)"/>
+<path class="dg-line" d="M340 302 H410 V165" marker-end="url(#l1-arrow)"/>
+<text class="dg-label" x="418" y="222" text-anchor="start">service thread</text>
+<text class="dg-label" x="418" y="238" text-anchor="start">reads the ring</text>
+<path class="dg-line" d="M410 128 V85" marker-end="url(#l1-arrow)"/>
+</svg>
+</figure>
+<p>The left half runs inside the call. The right half runs on another thread. The ring buffer between them is the whole trick: the call only ever copies audio in, and never waits for the network.</p>
+
+<h2>2. Who runs what</h2>
+<table>
+<tr><th>Thread</th><th>Does</th><th>Never does</th></tr>
+<tr><td>Media thread (one per call)</td><td>Runs the bug callback. Copies audio into the tap under <code>t-&gt;mutex</code>.</td><td>Touch the network. Wait for the receiver.</td></tr>
+<tr><td>API, dialplan, event threads</td><td>Start, stop, pause, resume, status.</td><td>Send audio.</td></tr>
+<tr><td>One <code>lws</code> service thread</td><td>Every connection, write, timer, and the final free of a tap.</td><td>Run inside the call.</td></tr>
+<tr><td>Resolver threads (4)</td><td>Look up host names, so a slow lookup cannot stall the service thread.</td><td>Touch a tap.</td></tr>
+</table>
+<p class="note">Source: the comment at the top of <a href="../../../tap_ws.h"><code>tap_ws.h</code></a>.</p>
+
+<h2>3. Four C ideas this rests on</h2>
+<div class="box"><b>Heap, not pool.</b> Memory from <code>malloc</code> lives until you call <code>free</code>. FreeSWITCH's <em>session pool</em> is freed when the call ends. The service thread may still be closing the connection after hangup, so a tap lives on the heap.</div>
+<div class="box"><b>Mutex.</b> A lock. A thread locks it before touching shared fields and unlocks after. The media thread holds <code>t-&gt;mutex</code> only long enough to copy.</div>
+<div class="box"><b>Lock order.</b> If two threads take the same two locks in opposite orders, they can wait on each other forever. So the module always takes them in one order: registry lock, then tap lock, then config lock.</div>
+<div class="box"><b>Hold count.</b> Several threads point at one tap. A counter says how many still use it, and the last one to let go frees it. This is in <code>tap_reg.h</code>.</div>
+
+<h2>4. Why the call is safe</h2>
+<ul>
+<li>The media thread only copies, under a lock held for microseconds.</li>
+<li>No lock is held across a call into libwebsockets or FreeSWITCH, so a slow call there cannot make the media thread wait.</li>
+<li>The ring is bounded. When it is full, the <b>oldest</b> audio is dropped. The call is not slowed.</li>
+</ul>
+<p>Measured: up to 200 taps ran at real time with 0 frames dropped, at about 0.7 MB of memory per tap (<a href="../../../docs/LIMITS.md"><code>docs/LIMITS.md</code></a>, arm64 virtual machine, one run per level).</p>
+
+<h2>5. Check yourself</h2>
+<p>Answer from memory first, then click.</p>
+
+<div class="q" data-correct="1" data-why="The bug callback runs on the call's own media thread. The lws thread only sends what is already in the ring.">
+<p>Which thread copies call audio into the tap?</p>
+<button>The single lws service thread that owns every network connection</button>
+<button>The media thread of the call, inside the media bug callback</button>
+<button>One of the resolver threads that look up the receiver's host name</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="The ring is bounded and drops the oldest audio. The call carries on at the same speed.">
+<p>The receiver is slow or down. What does the media thread do?</p>
+<button>It waits on the socket until the receiver answers or times out</button>
+<button>It holds the call audio back until the tap has caught up again</button>
+<button>It keeps copying, and the oldest buffered audio is dropped when full</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="The pool is freed at hangup. The service thread may still be closing the socket, so the tap uses malloc and a hold count.">
+<p>Why is a tap heap memory and not session pool memory?</p>
+<button>The session pool is freed at hangup, yet the service thread may still close the socket</button>
+<button>The session pool is too small to hold the audio ring of one tap at this rate</button>
+<button>The session pool cannot be used from a thread that FreeSWITCH did not create</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="Registry, then tap, then config. One fixed order means two threads cannot wait on each other.">
+<p>In what order does the module take its locks?</p>
+<button>The tap lock first, then the registry lock, and then the config lock</button>
+<button>The config lock first, then the tap lock, and then the registry lock</button>
+<button>The registry lock first, then the tap lock, and then the config lock</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="1" data-why="A slow or re-entrant call could block while a lock is held. Anyone who needs that lock, the media thread included, would wait too.">
+<p>Why is no lock held across a call into libwebsockets or FreeSWITCH?</p>
+<button>Those libraries refuse any call that is made while another lock is held</button>
+<button>A slow or re-entrant call could block, and the media thread would wait too</button>
+<button>The compiler rejects code that holds two locks across a function call here</button>
+<div class="fb"></div></div>
+
+<p class="score" id="score"></p>
+
+<h2>Read next</h2>
+<p>Primary source: the header comment of <a href="../../../tap_ws.h"><code>tap_ws.h</code></a> (30 lines). Then the glossary: <a href="../reference/glossary.html">reference/glossary.html</a>.</p>
+<p>Next lesson: <a href="0002-who-owns-each-pointer.html">who owns each pointer, and how the hold count stops a double free</a>.</p>
+
+<footer>If a line of code does not match this lesson, say so; the code wins.<br>
+Cited: FreeSWITCH <a href="https://github.com/signalwire/freeswitch">source</a>, <a href="https://libwebsockets.org/">libwebsockets</a>.</footer>
+</main>
+<script src="../assets/quiz.js"></script>
+</body></html>

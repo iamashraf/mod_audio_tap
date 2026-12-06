@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 4: Reading bug_read line by line</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, lesson 4 of 4</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="0004-reading-bug-read.html" aria-current="page">4. Reading bug_read</a></li>
+<li><a href="../reference/c-for-this-repo.html">C for this repo</a></li>
+<li><a href="../reference/lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>Reading <code>bug_read</code> line by line</h1>
+<p class="lede">Win for this lesson: you can read the one function the call's own thread runs for every frame, and predict what it does when something goes wrong.</p>
+
+<h2>1. Why this function</h2>
+<p><code>bug_read</code> in <code>mod_audio_tap.c</code> (lines 302 to 350 on <code>main</code>) is where lessons 1 to 3 meet. It runs on the media thread, so it must never wait. It reads the <code>finished</code> flag from lesson 3. It touches only what lesson 2 says the media thread may touch. It has one short lock of its own, two early returns, and two flush paths.</p>
+<figure class="diagram"><pre>FreeSWITCH media thread
+   |  each 20 ms: bug_callback(type = READ_PING)
+   v
+bug_read(t, bug)
+   1. finished?  ----------------------------&gt; return FALSE  (prune the bug)
+   2. lock: take flush flag, sample pause generation; unlock
+   3. packet too big, or stereo in mixed? ----&gt; count, flush, return TRUE
+   4. flush flag?  flush bug, drop resampler
+   5. bug_take() until the bug is empty     (copies under t-&gt;mutex)
+   6. stale?  flush bug, drop resampler
+   7. pushed?  tap_ws_wake(t)              (no module lock)
+   8. record time, return TRUE</pre></figure>
+
+<h2>2. One C word first: macro</h2>
+<div class="box"><b>Macro.</b> A name the preprocessor replaces with text before the compiler runs. <code>#ifdef</code> picks one of two definitions at build time. In a normal build every <code>TAP_PROBE_*</code> line in <code>bug_read</code> turns into nothing:
+<pre>#define TAP_PROBE_T0(v) (void)0
+#define TAP_PROBE_ADD(p, f, t0) (void)0
+#define TAP_PROBE_BEGIN(p) (void)0</pre>
+<code>tap_probe.h</code>, the <code>#else</code> branch. The probe exists only in test builds. Skip those lines below.</div>
+
+<h2>3. The walk</h2>
+<pre>302 static switch_bool_t bug_read(tap_t *t, switch_media_bug_t *bug)
+303 {
+304 	uint64_t began = tap_mono_us();
+305 	push_ctx_t ctx;
+306 	switch_codec_implementation_t impl = {0};
+307 	int flush;</pre>
+<ul>
+<li><code>static</code>: only this file calls it. <code>bug_callback</code> does.</li>
+<li><code>t</code> and <code>bug</code> are pointers. <code>t</code> is safe to use: the bug's hold keeps the tap alive until CLOSE (lesson 2).</li>
+<li><code>began</code> is a time in microseconds, for the stats at the end.</li>
+<li><code>= {0}</code> fills a struct with zeros. <code>ctx</code> has no initializer, so line 309 zeroes it.</li>
+</ul>
+
+<pre>309 	memset(&amp;ctx, 0, sizeof(ctx));
+310 	ctx.t = t;
+311 	/* finished: the receiver stopped the tap, or the service thread finished it. Returning false prunes the bug. */
+312 	if (atomic_load(&amp;t-&gt;finished)) { return SWITCH_FALSE; }</pre>
+<ul>
+<li><code>&amp;ctx</code> is the address of <code>ctx</code>. <code>memset</code> writes zeros over <code>sizeof(ctx)</code> bytes there.</li>
+<li><b>Early return 1.</b> <code>finished</code> is atomic, so no lock is needed. Once set, it stays set. <code>SWITCH_FALSE</code> tells FreeSWITCH to remove this bug, which then runs CLOSE.</li>
+</ul>
+
+<pre>315 	pthread_mutex_lock(&amp;t-&gt;mutex);
+317 	flush = t-&gt;flush_bug;
+318 	t-&gt;flush_bug = 0;
+319 	ctx.gen = tap_capture_gen(&amp;t-&gt;cap);
+320 	pthread_mutex_unlock(&amp;t-&gt;mutex);</pre>
+<ul>
+<li><b>Lock 1.</b> Two reads and one write, then unlock. <code>flush_bug</code> is set by a <code>resume</code> on an API thread.</li>
+<li><code>ctx.gen</code> remembers the pause generation now. A pause or resume moves it on. <code>bug_take</code> checks it again later.</li>
+<li>The lock is dropped <em>before</em> reading audio. Reading from the bug is a FreeSWITCH call, and no tap lock is held across one.</li>
+</ul>
+
+<pre>323 	switch_core_session_get_read_impl(switch_core_media_bug_get_session(bug), &amp;impl);
+324 	if (impl.decoded_bytes_per_packet &gt; sizeof(t-&gt;raw) / 2 ||
+325 		(t-&gt;opt.mix == TAP_MIX_MIXED &amp;&amp; impl.number_of_channels != 1)) {
+326 		atomic_fetch_add(&amp;tap_globals.format_errors, 1);
+327 		switch_core_media_bug_flush(bug);
+328 		return SWITCH_TRUE;
+329 	}</pre>
+<ul>
+<li><code>&amp;impl</code> is an <b>out-parameter</b>: the function writes its answer into our struct.</li>
+<li><b>Early return 2, a failure path.</b> A packet too big for half of <code>t-&gt;raw</code>, or a stereo codec in a mixed tap. The tap cannot carry it. It counts <code>format_errors</code>, empties the bug so audio does not pile up, and returns <code>SWITCH_TRUE</code>. The bug stays. The call goes on.</li>
+</ul>
+
+<pre>330 	if (flush) {
+331 		/* After a resume, flush the bug and the resampler: they hold paused audio. */
+332 		switch_core_media_bug_flush(bug);
+333 		if (t-&gt;resampler) { switch_resample_destroy(&amp;t-&gt;resampler); }
+334 	}</pre>
+<ul>
+<li>After a resume, the bug and the resampler may still hold audio from the pause. Both are emptied, so paused speech never goes out.</li>
+<li><code>t-&gt;resampler</code> belongs to the media thread only, so no lock is needed.</li>
+</ul>
+
+<pre>336 	if (bug_take(t, bug, SWITCH_FALSE, &amp;ctx)) {
+337 		while (bug_take(t, bug, SWITCH_TRUE, &amp;ctx)) {}
+338 	}</pre>
+<ul>
+<li><code>bug_take</code> reads one frame, converts it, then takes <code>t-&gt;mutex</code> (<b>lock 2</b>) to push it into the ring. It returns 0 when the bug is empty, or when the audio was refused as stale. It also returns 0 if a resampler cannot be made: that counts a <code>format_errors</code>, flushes nothing, and the next callback tries again.</li>
+<li>The first call passes <code>SWITCH_FALSE</code> for "fill", later calls <code>SWITCH_TRUE</code>. <code>{}</code> is an empty loop body: all the work is in the condition.</li>
+<li>The loop reads until empty even while paused. Paused audio is read and thrown away, so it never comes out later.</li>
+</ul>
+
+<pre>339 	if (ctx.stale) {
+340 		/* Empty what was read with the old generation's audio around it. */
+341 		switch_core_media_bug_flush(bug);
+342 		if (t-&gt;resampler) { switch_resample_destroy(&amp;t-&gt;resampler); }
+343 	}</pre>
+<ul>
+<li><b>Failure path 2.</b> A pause or resume came in between line 319 and the push. <code>tap_capture_feed_at</code> refused the frame. The rest of the bug is emptied for the same reason as the resume flush.</li>
+</ul>
+
+<pre>345 	if (ctx.pushed) { tap_ws_wake(t); }
+347 	TAP_PROBE_END(&amp;ctx.probe);
+348 	media_time(began);
+349 	return SWITCH_TRUE;
+350 }</pre>
+<ul>
+<li>Wake the service thread only if something new is queued. <code>tap_ws_wake</code> takes no module lock. It pushes the tap onto the wake stack with atomics, and only if the tap was not queued yet, calls <code>lws_cancel_service</code> to wake the service thread.</li>
+<li><code>media_time</code> keeps the total and the longest time spent here, with atomics. <code>stats</code> shows them as <code>media_us_total</code> and <code>media_us_max</code>.</li>
+<li><code>SWITCH_TRUE</code>: keep the bug.</li>
+</ul>
+
+<h2>4. The exits at a glance</h2>
+<table>
+<tr><th>Exit</th><th>Returns</th><th>Locks held at exit</th><th>What the user sees</th></tr>
+<tr><td><code>finished</code> set (line 312)</td><td><code>SWITCH_FALSE</code></td><td>None</td><td>The bug is pruned. <code>stopped</code> was or will be fired by <code>finish</code>.</td></tr>
+<tr><td>Bad format (line 328)</td><td><code>SWITCH_TRUE</code></td><td>None</td><td><code>format_errors</code> goes up in <code>stats</code>. No audio for that packet.</td></tr>
+<tr><td>Normal end (line 349)</td><td><code>SWITCH_TRUE</code></td><td>None</td><td>Frames in the ring. A stale read adds none for that callback.</td></tr>
+</table>
+<p>Every exit holds no lock. Each lock is taken and dropped inside a few lines. That is what keeps the call from waiting.</p>
+
+<h2>5. Predict</h2>
+<p>Write your answer before you open each one.</p>
+<div class="box"><b>Case A.</b> The call is <code>OPEN</code>. The receiver sends <code>stop</code>. What does the next <code>bug_read</code> do, and what runs after it?
+<details><summary>Answer</summary>
+<p><code>on_server_text</code> on the service thread set <code>finished</code>. The next <code>bug_read</code> returns <code>SWITCH_FALSE</code> at line 312, before any lock. FreeSWITCH removes the bug and runs CLOSE. <code>bug_close</code> keeps the reason <code>server</code>, wakes the service thread, and gives up <code>TAP_HOLD_BUG</code> as its last touch. The tap is freed later by the service thread, not here.</p></details></div>
+<div class="box"><b>Case B.</b> An API thread runs <code>pause</code> after line 320 but before <code>bug_take</code> takes the lock. What reaches the ring?
+<details><summary>Answer</summary>
+<p>Nothing from that read. The pause moved the generation on, so <code>tap_capture_feed_at</code> returns -1 and <code>bug_take</code> sets <code>ctx.stale</code> and returns 0. The loop ends. Lines 339 to 343 flush the bug and drop the resampler. Frames pushed earlier in the same callback stay, and <code>ctx.pushed</code> still wakes the service thread.</p></details></div>
+
+<h2>6. Check yourself</h2>
+<p>Answer from memory first, then click.</p>
+
+<div class="q" data-correct="1" data-why="finished is atomic and, once set, stays set. One atomic load is enough, and the media thread does not touch the tap lock at all.">
+<p>Why can line 312 read <code>finished</code> without the tap lock?</p>
+<button>The media thread owns that field alone</button>
+<button>It is atomic and never goes back to 0</button>
+<button>FreeSWITCH holds the tap lock for it</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="Reading the bug is a call into FreeSWITCH. The rule in tap_ws.h is that no tap lock is held across such a call.">
+<p>Why is <code>t-&gt;mutex</code> dropped at line 320, before the bug is read?</p>
+<button>No tap lock is held across FreeSWITCH calls</button>
+<button>bug_take would fail to compile with it held</button>
+<button>The service thread holds it while it writes</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="It counts format_errors, flushes the bug and returns SWITCH_TRUE. The bug stays and the call goes on.">
+<p>A 60 ms packet is larger than half of <code>t-&gt;raw</code>. What happens?</p>
+<button>Count it, flush the bug, keep the bug</button>
+<button>Prune the bug and fire a stopped event</button>
+<button>Grow t-&gt;raw with realloc and try again</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="In a normal build the TAP_PROBE macros expand to (void)0. They exist only when TAP_PROBE is defined for test builds.">
+<p>What do the <code>TAP_PROBE_*</code> lines do in a normal build?</p>
+<button>They time each lock and write the log</button>
+<button>They count frames for the stats command</button>
+<button>Nothing: the macros expand to (void)0</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="1" data-why="The wake is only needed when there is something new to send. ctx.pushed is set by push_frame or by a queued mute event.">
+<p>When does <code>bug_read</code> wake the service thread?</p>
+<button>On every callback, so it never sleeps</button>
+<button>Only when a frame or event was queued</button>
+<button>Only when the ring is close to full</button>
+<div class="fb"></div></div>
+
+<p class="score" id="score"></p>
+
+<h2>Before you go</h2>
+<div class="box"><b>Close this page.</b> From memory, write the eight steps of <code>bug_read</code> in order. Mark each early return, each lock, and each flush. Then open the file and compare.</div>
+
+<h2>Read next</h2>
+<p>Primary source: <code>bug_read</code> and <code>bug_take</code> in <a href="../../../mod_audio_tap.c"><code>mod_audio_tap.c</code></a>. Then <code>tap_capture_feed_at</code> in <a href="../../../tap_capture.c"><code>tap_capture.c</code></a> and <code>tap_buffer_push</code> in <a href="../../../tap_buffer.c"><code>tap_buffer.c</code></a>.</p>
+<p>Reference: <a href="../reference/c-for-this-repo.html">C for this repo</a>, <a href="../reference/lock-order-and-ownership.html">lock order and ownership</a>, <a href="../reference/glossary.html">glossary</a>.</p>
+<p>Previous: <a href="0003-stop-hangup-unload.html">Lesson 3, stop, hangup and unload</a>. This is the last lesson so far.</p>
+
+<footer>If a line of code does not match this lesson, say so; the code wins.<br>
+Code read: mod_audio_tap <code>main</code>, <code>mod_audio_tap.c</code> lines 207 to 350, <code>tap_probe.h</code>, <code>tap_capture.c</code>.</footer>
+</main>
+<script src="../assets/quiz.js"></script>
+</body></html>

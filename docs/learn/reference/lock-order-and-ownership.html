@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lock order and ownership</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, reference</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="../lessons/0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="../lessons/0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="../lessons/0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="../lessons/0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="c-for-this-repo.html">C for this repo</a></li>
+<li><a href="lock-order-and-ownership.html" aria-current="page">Lock order and ownership</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>Lock order and ownership</h1>
+<p class="lede">Which thread runs what, which lock guards which field, the lock order, and who frees each thing. Checked against the header comments of <code>tap_ws.h</code> and <code>tap_reg.h</code> and the code on <code>main</code>.</p>
+
+<h2>1. Threads</h2>
+<table>
+<tr><th>Thread</th><th>Runs</th></tr>
+<tr><td>Media thread, one per call</td><td><code>bug_callback</code>: <code>bug_read</code> for each frame. Copies in under <code>t-&gt;mutex</code>. Never touches the network.</td></tr>
+<tr><td>API, dialplan, event threads</td><td><code>start_tap</code>, <code>tap_cmd</code> (stop, pause, resume, status), <code>on_channel_event</code>, <code>on_conference_event</code>, <code>reload</code>.</td></tr>
+<tr><td>One lws service thread</td><td>Everything in <code>tap_ws.c</code> except the functions listed in the next row. Every connection, write, timer and free.</td></tr>
+<tr><td>Caller's thread, in <code>tap_ws.c</code></td><td><code>tap_ws_wake</code>, <code>tap_ws_poke</code>, <code>tap_ws_reload</code>, <code>tap_alloc</code>, <code>tap_discard</code>, <code>tap_state_name</code>, <code>tap_open_checked</code>.</td></tr>
+<tr><td>Load and unload thread</td><td><code>tap_ws_start</code>, <code>tap_ws_stop</code>, <code>mod_audio_tap_load</code>, <code>mod_audio_tap_shutdown</code>.</td></tr>
+<tr><td>4 resolver threads (<code>TAP_RESOLVERS</code>)</td><td><code>resolver_run</code>: <code>getaddrinfo</code>. Never touch a tap. Touch only their request, under <code>dns.mutex</code> while it is listed.</td></tr>
+</table>
+<p>Only the service thread calls lws, except <code>lws_cancel_service</code>, which any thread may call. Source: <code>tap_ws.h</code> header comment.</p>
+
+<h2>2. Lock order</h2>
+<pre>reg-&gt;mutex   then   t-&gt;mutex   then   tap_globals.conf_mutex</pre>
+<p>No reg, tap or conf lock is held across a call into lws or FreeSWITCH, logging or event firing. In the code on <code>main</code>, no function holds two of these three at once. The order is the rule that any new code must keep. Checked with a scan of every <code>lock</code> and <code>unlock</code> call in the <code>.c</code> files.</p>
+<p>The nesting that does exist:</p>
+<ul>
+<li><code>reload()</code> in <code>mod_audio_tap.c</code> holds the FreeSWITCH <code>reload_mutex</code>. Under it, <code>tap_ws_reload</code> takes and drops <code>ws.reload_mutex</code>, then <code>reload()</code> takes <code>conf_mutex</code>.</li>
+<li><code>bug_close</code> runs under FreeSWITCH's bug list write lock (its comment says so) and takes <code>t-&gt;mutex</code> inside it.</li>
+<li><code>mute_state</code> runs under <code>mute_mutex</code> and calls small FreeSWITCH functions: <code>switch_channel_get_private</code>, <code>switch_core_session_alloc</code>, <code>switch_channel_set_private</code>. The header rule names only the reg, tap and conf locks, so this is allowed.</li>
+</ul>
+
+<h2>3. Which lock guards which field</h2>
+<table>
+<tr><th>Lock</th><th>Where</th><th>Guards</th></tr>
+<tr><td><code>reg-&gt;mutex</code></td><td><code>tap_reg_t</code>, <code>tap_reg.h</code></td><td>The list (<code>head</code>, <code>count</code>), each node's <code>prev</code>, <code>next</code>, <code>api_refs</code>, <code>retired</code>. Never held across a call out of <code>tap_reg.c</code>.</td></tr>
+<tr><td><code>t-&gt;mutex</code></td><td><code>tap_t</code>, <code>tap_ws.h</code></td><td><code>ring</code>, <code>cap</code>, <code>paused</code>, <code>held</code>, <code>ever_paused</code>, <code>latest_pr</code>, <code>muted</code>, <code>ever_muted</code>, <code>latest_mute</code>, <code>events</code>, <code>ev_head</code>, <code>ev_count</code>, <code>stop_requested</code>, <code>stop_reason</code>, <code>bug</code>, <code>bug_closed</code>, <code>refused</code>, <code>flush_bug</code>, <code>pub_state</code>, <code>pub_connected_once</code>, <code>last_error</code>, <code>rtt_ms</code>.</td></tr>
+<tr><td><code>tap_globals.conf_mutex</code></td><td><code>tap_globals_t</code>, <code>tap_ws.h</code></td><td><code>tap_globals.conf</code>. <code>start_tap</code> copies it out under the lock; <code>reload</code> writes it.</td></tr>
+<tr><td><code>mute_mutex</code></td><td>static, <code>mod_audio_tap.c</code></td><td><code>epoch</code> and <code>seq</code> of each call's <code>tap_mute_t</code>. <code>muted</code> is atomic, so the media thread reads it without this lock.</td></tr>
+<tr><td><code>dns.mutex</code> with <code>dns.cond</code></td><td>static, <code>tap_ws.c</code></td><td><code>dns.queue</code>, <code>dns.done</code>, <code>dns.stop</code>. Taken alone.</td></tr>
+<tr><td><code>ws.reload_mutex</code> with <code>ws.reload_cond</code></td><td>static, <code>tap_ws.c</code></td><td><code>ws.reload_conf</code>, <code>ws.reload</code>, <code>ws.reload_err</code>: the hand-off between <code>tap_ws_reload</code> and the service thread.</td></tr>
+<tr><td><code>reload_mutex</code> (FreeSWITCH mutex)</td><td>static, <code>mod_audio_tap.c</code></td><td>One <code>audio_tap reload</code> at a time.</td></tr>
+<tr><td><code>tap_probe_mutex</code></td><td>static, <code>mod_audio_tap.c</code></td><td>Timing totals. Test builds only.</td></tr>
+</table>
+
+<h2>4. Fields with no lock</h2>
+<table>
+<tr><th>Field</th><th>Rule</th></tr>
+<tr><td>Set at start: <code>opt</code>, <code>cred</code>, <code>url</code>, <code>authority</code>, <code>frame_bytes</code>, timeouts and the rest of that block</td><td>Written before the tap is shared, read only afterwards.</td></tr>
+<tr><td><code>finished</code> (atomic)</td><td>The media thread reads it without the lock. Once set, it stays set.</td></tr>
+<tr><td>Counters: <code>frames_sent</code>, <code>bytes_sent</code> and the rest</td><td>Atomic. Any thread reads. <code>TAP_COUNT</code> adds to the tap and the module total.</td></tr>
+<tr><td><code>node.released</code>, <code>node.queued</code>, <code>reg.wakes</code></td><td>Atomic. Release on give-up, acquire in <code>tap_reg_unlink_if_done</code>. The wake stack has one consumer, the service thread.</td></tr>
+<tr><td><code>resampler</code>, <code>resampler_from</code>, <code>raw</code>, <code>mem</code></td><td>Media thread only, meaning the bug's callbacks. CLOSE is the last use. It may run on an API or unload thread, but FreeSWITCH runs it after the last frame callback, under its bug list lock, so they never overlap.</td></tr>
+<tr><td><code>state</code>, <code>wsi</code>, <code>vh</code>, <code>dns</code>, <code>addrs</code>, timers and flags below them in <code>tap_t</code></td><td>Service thread only. <code>pub_state</code> is the locked copy that other threads read.</td></tr>
+<tr><td><code>tap_globals.accepting</code>, <code>dead</code>, <code>ws.running</code></td><td>Atomic flags for start, failure and stop of the module.</td></tr>
+</table>
+
+<h2>5. Who owns what</h2>
+<table>
+<tr><th>Thing</th><th>Owner</th><th>Freed by, on which thread</th></tr>
+<tr><td>A listed tap (<code>tap_t</code>)</td><td>The registry</td><td><code>tap_discard</code> after <code>tap_reg_unlink_if_done</code> returns 1. Service thread in <code>tick</code>, or unload thread in <code>tap_ws_stop</code> once the service thread has ended.</td></tr>
+<tr><td>A tap never listed</td><td><code>start_tap</code></td><td><code>tap_discard</code> on the start thread, when <code>tap_reg_add</code> refuses it.</td></tr>
+<tr><td>Ring and frame memory (<code>t-&gt;mem</code>)</td><td>The tap</td><td><code>tap_discard</code>. <code>t-&gt;ring</code> and the capture frame point into it.</td></tr>
+<tr><td><code>t-&gt;opt</code> (with <code>metadata_json</code>), <code>t-&gt;rx.buf</code></td><td>The tap</td><td><code>tap_options_free</code> (wipes) and <code>tap_rx_free</code>, inside <code>tap_discard</code>.</td></tr>
+<tr><td><code>t-&gt;mute</code></td><td>The call's session pool</td><td>FreeSWITCH, with the call. Only the media thread may follow it.</td></tr>
+<tr><td><code>t-&gt;bug</code></td><td>FreeSWITCH</td><td>FreeSWITCH. Set to <code>NULL</code> in <code>bug_close</code>.</td></tr>
+<tr><td><code>t-&gt;layout[]</code></td><td>String constants</td><td>Never freed.</td></tr>
+<tr><td>A lookup request (<code>tap_dns_t</code>)</td><td>The service thread; a resolver while it works on it</td><td><code>dns_cancel</code> or <code>dns_answers</code>, service thread.</td></tr>
+<tr><td>A vhost (<code>tap_vhost_t</code>)</td><td>The service thread; counted by <code>users</code></td><td><code>vhost_gc</code> once it is no longer the current one and no tap uses it, or <code>teardown</code> at unload.</td></tr>
+<tr><td>The config copy in <code>start_tap</code></td><td><code>start_tap</code></td><td>Wiped and freed at its <code>done:</code> label.</td></tr>
+<tr><td>The config passed to <code>tap_ws_reload</code></td><td>The caller, unless the answer is <code>SWITCH_STATUS_TIMEOUT</code></td><td>Then the service thread wipes and frees it in <code>reload_service</code>.</td></tr>
+</table>
+
+<h2>6. Holds that keep a tap alive</h2>
+<table>
+<tr><th>Hold</th><th>Given up by</th></tr>
+<tr><td><code>TAP_HOLD_BUG</code> bit</td><td><code>bug_close</code>, as its last line. Or <code>start_tap</code> when the bug could not be added.</td></tr>
+<tr><td><code>TAP_HOLD_CONN</code> bit</td><td><code>finish</code>, once.</td></tr>
+<tr><td><code>api_refs</code> counter</td><td><code>tap_reg_put</code>, after the caller's last use.</td></tr>
+</table>
+<p>A queued wake-up (<code>node.queued</code>) also stops the free. Details: <a href="../lessons/0002-who-owns-each-pointer.html">lesson 2</a>.</p>
+
+<footer>If a line here does not match the code, the code wins.<br>
+Sources: <a href="../../../tap_ws.h"><code>tap_ws.h</code></a>, <a href="../../../tap_reg.h"><code>tap_reg.h</code></a>, <code>tap_ws.c</code>, <code>tap_reg.c</code>, <code>mod_audio_tap.c</code>.</footer>
+</main></body></html>

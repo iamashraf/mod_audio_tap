@@ -28,6 +28,7 @@
 - `make valgrind` and `make helgrind` fail on any report that involves the module and is not a known one. Each known report has a rule with its reason in `test/integration/vg_gate.py`.
 - An integration test of the system trust store: with no `ssl-cacert-file`, a receiver from a trusted CA connects and an untrusted one is refused.
 - A TLS setup section in the README.
+- Four lessons and three reference pages on how the module works inside, for C programmers ([docs/learn](docs/learn/README.md)).
 - Integration tests over SIP: mod_sofia with two profiles on loopback. A 10 s tone call checked as over loopback. A hold and unhold from the far end, a ptime, codec and rate change mid-call, a start before answer. A reload that swaps TLS files while taps reconnect. A receiver on IPv6 loopback.
 - `cred`, `auth-scheme` and the TLS file params `ssl-cacert-file`, `ssl-cert-path` and `ssl-key-path` take their names from FreeSWITCH 1.11.4 mod_json_cdr and mod_xml_cdr. The old `tls-*` names are unknown, so the module refuses to load with them.
 

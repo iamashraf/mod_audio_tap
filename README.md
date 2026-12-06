@@ -8,6 +8,8 @@ mod_audio_tap is a FreeSWITCH module that streams the audio of a live call to a 
 
 ![How mod_audio_tap streams call audio](docs/architecture.svg)
 
+To learn how the module works inside, read the [lessons for C programmers](docs/learn/README.md).
+
 ## Recording consent
 
 The module plays no tone and gives no notice. Telling callers and getting their consent is your job.

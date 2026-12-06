@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C for this repo</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, reference</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="../lessons/0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="../lessons/0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="../lessons/0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="../lessons/0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="c-for-this-repo.html" aria-current="page">C for this repo</a></li>
+<li><a href="lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>C for this repo</h1>
+<p class="lede">Every C construct the lessons meet, with one real line from mod_audio_tap <code>main</code> and the file it is in. Look a word up here when a line of code stops you.</p>
+
+<h2>Pointers</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td>Pointer <code>T *p</code></td><td>Holds the address of a <code>T</code>.</td><td><code>tap_mute_t *mute;</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>p-&gt;field</code></td><td>The field of the struct that <code>p</code> points at.</td><td><code>t-&gt;stop_requested = 1;</code><br><code>mod_audio_tap.c</code>, <code>request_stop</code></td></tr>
+<tr><td><code>&amp;x</code></td><td>The address of <code>x</code>. Lets a function change <code>x</code>.</td><td><code>pthread_mutex_lock(&amp;t-&gt;mutex);</code><br>everywhere</td></tr>
+<tr><td><code>void *</code></td><td>An address of unknown type. Assign it to a typed pointer to use it.</td><td><code>tap_t *t = user_data;</code><br><code>mod_audio_tap.c</code>, <code>bug_callback</code></td></tr>
+<tr><td>Cast to the first member</td><td>A struct's first field has the struct's own address.</td><td><code>tap_t *t = (tap_t *)ws.snap[i];</code><br><code>tap_ws.c</code>, <code>tick</code></td></tr>
+<tr><td>Pointer to pointer <code>**</code></td><td>The address of a pointer. Used to unlink from a list without a special case for the head.</td><td><code>tap_dns_t **pp, *d = t-&gt;dns;</code><br><code>tap_ws.c</code>, <code>dns_cancel</code></td></tr>
+<tr><td>Out-parameter</td><td>The caller passes an address. The function writes its answer there.</td><td><code>switch_core_session_get_read_impl(..., &amp;impl);</code><br><code>mod_audio_tap.c</code>, <code>bug_read</code></td></tr>
+<tr><td><code>NULL</code> check</td><td>0 as an address means "no object". Test before use.</td><td><code>if (!t) { return NULL; }</code><br><code>tap_ws.c</code>, <code>tap_alloc</code></td></tr>
+</table>
+
+<h2>Types and data</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td><code>struct</code> and <code>typedef</code></td><td>A record of named fields, given a short name.</td><td><code>typedef struct tap_s { ... } tap_t;</code><br><code>tap_ws.h</code></td></tr>
+<tr><td>Opaque type</td><td>Declared in the header, fields only in the <code>.c</code> file. Callers cannot touch the inside.</td><td><code>typedef struct tap_buffer tap_buffer_t;</code><br><code>tap_buffer.h</code></td></tr>
+<tr><td><code>enum</code></td><td>Named whole numbers.</td><td><code>TAP_ST_NEW,</code><br><code>tap_ws.h</code>, <code>tap_state_t</code></td></tr>
+<tr><td>Fixed array in a struct</td><td>Space inside the struct itself. No separate allocation.</td><td><code>char stop_reason[TAP_REASON_MAX];</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>= {0}</code></td><td>Fills a local struct with zeros.</td><td><code>switch_frame_t frame = {0};</code><br><code>mod_audio_tap.c</code>, <code>bug_take</code></td></tr>
+<tr><td>Brace initializer</td><td>Sets fields in declared order.</td><td><code>tap_ev_t ev = {TAP_EV_DTMF, tap_capture_ms(&amp;t-&gt;cap), digit, duration_ms};</code><br><code>mod_audio_tap.c</code>, <code>on_channel_event</code></td></tr>
+<tr><td><code>sizeof</code></td><td>Size in bytes, worked out at compile time.</td><td><code>t = calloc(1, sizeof(*t));</code><br><code>tap_ws.c</code>, <code>tap_alloc</code></td></tr>
+<tr><td><code>offsetof</code>, <code>_Alignof</code></td><td>Where a field starts in a struct, and how a type must be aligned.</td><td><code>const size_t fixed = offsetof(slot_t, data) + _Alignof(slot_t) - 1;</code><br><code>tap_buffer.c</code></td></tr>
+<tr><td>Fixed-width integers</td><td><code>uint64_t</code> is exactly 64 bits. <code>size_t</code> holds any object size.</td><td><code>uint64_t next_connect_ms, deadline_ms, ...</code><br><code>tap_ws.h</code></td></tr>
+<tr><td>Bit flags</td><td>Each bit is one yes or no. <code>|</code> sets, <code>&amp;</code> tests.</td><td><code>#define TAP_HOLD_ALL (TAP_HOLD_BUG | TAP_HOLD_CONN)</code><br><code>tap_reg.h</code></td></tr>
+<tr><td><code>%</code> for a ring index</td><td>Wraps an index back to 0 at the end of an array.</td><td><code>t-&gt;ev_head = (t-&gt;ev_head + 1) % TAP_EVENTS_MAX;</code><br><code>tap_ws.c</code>, <code>on_writeable</code></td></tr>
+</table>
+
+<h2>Memory</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td><code>malloc</code>, <code>calloc</code></td><td>Heap memory. <code>calloc</code> zeroes it. <code>NULL</code> when out of memory.</td><td><code>t-&gt;mem = malloc(off + frame_bytes);</code><br><code>tap_ws.c</code>, <code>tap_alloc</code></td></tr>
+<tr><td><code>free</code></td><td>Gives a block back. Any pointer to it is now stale.</td><td><code>free(t);</code><br><code>tap_ws.c</code>, <code>tap_discard</code></td></tr>
+<tr><td><code>explicit_bzero</code></td><td>Zeroes memory, and the compiler may not skip it. Used on secrets.</td><td><code>explicit_bzero(t, sizeof(*t));</code><br><code>tap_ws.c</code>, <code>tap_discard</code></td></tr>
+<tr><td><code>memset</code>, <code>memcpy</code></td><td>Fill bytes with a value. Copy bytes.</td><td><code>memcpy(s-&gt;data, pcm, len);</code><br><code>tap_buffer.c</code>, <code>tap_buffer_push</code></td></tr>
+<tr><td><code>snprintf</code> with <code>sizeof</code></td><td>Writes text, never past the buffer.</td><td><code>(void)snprintf(t-&gt;last_error, sizeof(t-&gt;last_error), "%s", why);</code><br><code>tap_ws.c</code>, <code>set_error</code></td></tr>
+<tr><td><code>%.*s</code></td><td>Prints at most a given number of characters.</td><td><code>(void)snprintf(why, sizeof(why), "%.*s", ...)</code><br><code>tap_ws.c</code>, <code>ws_callback</code></td></tr>
+<tr><td><code>(void)</code> before a call</td><td>"I ignore this result on purpose."</td><td><code>(void)tap_mix_layout(t-&gt;opt.mix, t-&gt;layout);</code><br><code>mod_audio_tap.c</code>, <code>start_tap</code></td></tr>
+</table>
+
+<h2>Control flow</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td>Early return</td><td>Leave as soon as the answer is known.</td><td><code>if (atomic_load(&amp;t-&gt;finished)) { return SWITCH_FALSE; }</code><br><code>mod_audio_tap.c</code>, <code>bug_read</code></td></tr>
+<tr><td><code>goto</code> a cleanup label</td><td>One exit that frees everything, from many failure points.</td><td><code>goto refused;</code><br><code>mod_audio_tap.c</code>, <code>start_tap</code></td></tr>
+<tr><td><code>switch</code> / <code>case</code></td><td>Pick a branch by value.</td><td><code>case SWITCH_ABC_TYPE_CLOSE:</code><br><code>mod_audio_tap.c</code>, <code>bug_callback</code></td></tr>
+<tr><td><code>?:</code></td><td>Choose one of two values inline.</td><td><code>rc == -1 ? "a tap of this name already runs on this call" : "max-taps reached"</code><br><code>mod_audio_tap.c</code>, <code>start_tap</code></td></tr>
+<tr><td>Empty loop body <code>{}</code></td><td>All the work is in the loop header.</td><td><code>for (n = r-&gt;head; n &amp;&amp; !live(n, uuid, name); n = n-&gt;next) {}</code><br><code>tap_reg.c</code>, <code>tap_reg_get</code></td></tr>
+</table>
+
+<h2>Functions and names</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td><code>static</code> function</td><td>Visible only in its own file.</td><td><code>static int live(const tap_node_t *n, ...)</code><br><code>tap_reg.c</code></td></tr>
+<tr><td><code>static</code> file variable</td><td>One copy for the whole program, visible in one file.</td><td><code>static pthread_mutex_t mute_mutex = PTHREAD_MUTEX_INITIALIZER;</code><br><code>mod_audio_tap.c</code></td></tr>
+<tr><td><code>static inline</code> in a header</td><td>A small function each file gets its own copy of.</td><td><code>static inline uint64_t tap_mono_us(void)</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>extern</code></td><td>"This variable is defined in another file."</td><td><code>extern tap_globals_t tap_globals;</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>const</code> pointer parameter</td><td>The function will not change what the pointer points at.</td><td><code>const char *tap_state_name(const tap_t *t);</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>static const</code> table</td><td>Read-only data that lives as long as the module.</td><td><code>static const struct lws_protocols protocols[] = {</code><br><code>tap_ws.c</code></td></tr>
+<tr><td>Function pointer type</td><td>A type for "address of a function with this signature".</td><td><code>typedef void (*tap_emit_fn)(void *ctx, const int16_t *frame, size_t bytes, uint64_t ts_ms);</code><br><code>tap_capture.h</code></td></tr>
+<tr><td>Callback</td><td>Pass a function for other code to call later.</td><td><code>tap_capture_feed_at(&amp;t-&gt;cap, ctx-&gt;gen, pcm, samples, push_frame, ctx)</code><br><code>mod_audio_tap.c</code>, <code>bug_take</code></td></tr>
+</table>
+
+<h2>Preprocessor</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td><code>#define</code> constant</td><td>A name replaced by text before compiling.</td><td><code>#define TAP_DRAIN_FRAMES 50 /* audio sent after stop: 1 s */</code><br><code>tap_ws.h</code></td></tr>
+<tr><td>Macro with <code>do { } while (0)</code></td><td>Lets a multi-line macro act like one statement.</td><td><code>#define TAP_COUNT(t, field, n) do { ... } while (0)</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>#ifdef</code> build switch</td><td>Code that exists only in some builds.</td><td><code>#define TAP_PROBE_T0(v) (void)0</code> when <code>TAP_PROBE</code> is not set<br><code>tap_probe.h</code></td></tr>
+<tr><td>Include guard</td><td>Stops a header being read twice.</td><td><code>#ifndef TAP_REG_H</code> / <code>#define TAP_REG_H</code><br><code>tap_reg.h</code></td></tr>
+<tr><td><code>_Static_assert</code></td><td>A check the compiler makes. The build fails if it is false.</td><td><code>_Static_assert(TAP_HDR_LEN == 1 + 1 + 2 + 4 + 8, "version, flags, reserved, seq, ts_ms");</code><br><code>tap_proto.c</code></td></tr>
+</table>
+
+<h2>Threads</h2>
+<table>
+<tr><th>Construct</th><th>Means</th><th>Example</th></tr>
+<tr><td>Mutex lock and unlock</td><td>Only one thread at a time between the two calls.</td><td><code>pthread_mutex_lock(&amp;t-&gt;mutex);</code><br>everywhere</td></tr>
+<tr><td>Condition variable</td><td>Sleep until another thread signals, letting go of the mutex while asleep.</td><td><code>pthread_cond_wait(&amp;dns.cond, &amp;dns.mutex);</code><br><code>tap_ws.c</code>, <code>resolver_run</code></td></tr>
+<tr><td>Timed wait</td><td>The same, but give up at a deadline.</td><td><code>pthread_cond_timedwait(&amp;ws.reload_cond, &amp;ws.reload_mutex, &amp;until)</code><br><code>tap_ws.c</code>, <code>tap_ws_reload</code></td></tr>
+<tr><td>Atomic type</td><td>Safe to read and write from many threads without a lock.</td><td><code>atomic_int finished;</code><br><code>tap_ws.h</code></td></tr>
+<tr><td><code>atomic_load</code>, <code>atomic_store</code></td><td>Read or write the whole value at once.</td><td><code>atomic_store(&amp;t-&gt;finished, 1);</code><br><code>tap_ws.c</code>, <code>finish</code></td></tr>
+<tr><td><code>atomic_fetch_add</code></td><td>Add, with no lost updates.</td><td><code>atomic_fetch_add(&amp;tap_globals.format_errors, 1);</code><br><code>mod_audio_tap.c</code>, <code>bug_read</code></td></tr>
+<tr><td>Release write</td><td>My earlier writes are seen before this one.</td><td><code>atomic_fetch_or_explicit(&amp;n-&gt;released, hold, memory_order_release);</code><br><code>tap_reg.c</code>, <code>tap_reg_release</code></td></tr>
+<tr><td>Acquire read</td><td>After I see the value, I also see the writes made before it.</td><td><code>atomic_load_explicit(&amp;n-&gt;released, memory_order_acquire)</code><br><code>tap_reg.c</code>, <code>tap_reg_unlink_if_done</code></td></tr>
+<tr><td>Compare and swap loop</td><td>Change a value only if nobody changed it since I read it. Retry if they did.</td><td><code>} while (!atomic_compare_exchange_weak_explicit(&amp;r-&gt;wakes, &amp;head, n, ...));</code><br><code>tap_reg.c</code>, <code>tap_reg_wake</code></td></tr>
+<tr><td><code>atomic_exchange</code></td><td>Swap in a new value, get the old one back.</td><td><code>atomic_exchange_explicit(&amp;r-&gt;wakes, NULL, memory_order_acquire)</code><br><code>tap_reg.c</code>, <code>tap_reg_take_wakes</code></td></tr>
+<tr><td><code>volatile</code></td><td>Not used anywhere in this repo. Shared data uses atomics or a mutex instead.</td><td>none</td></tr>
+</table>
+
+<footer>If a line here does not match the code, the code wins.<br>
+Checked against mod_audio_tap <code>main</code>. Lines are quoted exactly, or shortened with <code>...</code>.</footer>
+</main></body></html>

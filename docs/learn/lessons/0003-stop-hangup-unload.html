@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 3: Stop, hangup and unload</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, lesson 3 of 4</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="0003-stop-hangup-unload.html" aria-current="page">3. Stop, hangup and unload</a></li>
+<li><a href="0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="../reference/c-for-this-repo.html">C for this repo</a></li>
+<li><a href="../reference/lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>Stop, hangup and unload</h1>
+<p class="lede">Win for this lesson: for any way a tap ends, you can say which thread starts it, what the receiver gets, and what <code>audio_tap::stopped</code> says.</p>
+
+<h2>1. The states</h2>
+<p>The service thread keeps each tap in one of eight states, <code>tap_state_t</code> in <code>tap_ws.h</code>. Users see a shorter name from <code>tap_state_name</code>.</p>
+<div class="box"><b>enum.</b> A list of named whole numbers. The compiler numbers them 0, 1, 2 and so on. Code reads <code>TAP_ST_OPEN</code> instead of a bare 3.
+<pre>typedef enum {
+	TAP_ST_NEW,		   /* not connected yet */
+	TAP_ST_RESOLVING,  /* a resolver thread looks the host name up */</pre>
+<code>tap_ws.h</code>, <code>tap_state_t</code>.</div>
+<figure class="diagram">
+<svg viewBox="0 0 540 408" role="img" aria-labelledby="l3-title l3-desc">
+<title id="l3-title">The eight tap states</title>
+<desc id="l3-desc">NEW goes to RESOLVING for a host name, or straight to CONNECTING for an IP address. RESOLVING goes to CONNECTING, then OPEN. Any failure in RESOLVING, CONNECTING or OPEN goes to BACKOFF: wait, then connect again. A stop while OPEN goes to DRAINING (last audio, at most 1 s), then CLOSING (stop message, then close), then DONE (holds end, then freed). A stop in NEW, RESOLVING or BACKOFF goes straight to DONE.</desc>
+<defs><marker id="l3-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="dg-head" d="M0 0 L8 4 L0 8 z"/></marker></defs>
+<rect class="dg-box" x="10" y="60" width="100" height="36"/><text class="dg-name" x="60" y="83" text-anchor="middle">NEW</text>
+<rect class="dg-box" x="150" y="60" width="100" height="36"/><text class="dg-name" x="200" y="83" text-anchor="middle">RESOLVING</text>
+<rect class="dg-box" x="290" y="60" width="100" height="36"/><text class="dg-name" x="340" y="83" text-anchor="middle">CONNECTING</text>
+<rect class="dg-box" x="430" y="60" width="100" height="36"/><text class="dg-name" x="480" y="83" text-anchor="middle">OPEN</text>
+<path class="dg-line" d="M110 78 H149" marker-end="url(#l3-arrow)"/>
+<text class="dg-label" x="130" y="52" text-anchor="middle">host name</text>
+<path class="dg-line" d="M250 78 H289" marker-end="url(#l3-arrow)"/>
+<path class="dg-line" d="M390 78 H429" marker-end="url(#l3-arrow)"/>
+<path class="dg-line" d="M60 60 V30 H340 V59" marker-end="url(#l3-arrow)"/>
+<text class="dg-label" x="200" y="24" text-anchor="middle">IP address</text>
+<rect class="dg-box" x="150" y="170" width="100" height="36"/><text class="dg-name" x="200" y="193" text-anchor="middle">BACKOFF</text>
+<path class="dg-line" d="M200 96 V169" marker-end="url(#l3-arrow)"/>
+<path class="dg-line" d="M340 96 V130"/>
+<path class="dg-line" d="M450 96 V130 H200"/>
+<text class="dg-label" x="270" y="124" text-anchor="middle">any failure</text>
+<text class="dg-label" x="200" y="226" text-anchor="middle">wait, then connect again;</text>
+<text class="dg-label" x="200" y="242" text-anchor="middle">RESOLVING fails here too</text>
+<rect class="dg-box" x="430" y="170" width="100" height="36"/><text class="dg-name" x="480" y="193" text-anchor="middle">DRAINING</text>
+<rect class="dg-box" x="430" y="250" width="100" height="36"/><text class="dg-name" x="480" y="273" text-anchor="middle">CLOSING</text>
+<rect class="dg-box" x="430" y="330" width="100" height="36"/><text class="dg-name" x="480" y="353" text-anchor="middle">DONE</text>
+<path class="dg-line" d="M500 96 V169" marker-end="url(#l3-arrow)"/>
+<text class="dg-label" x="494" y="152" text-anchor="end">stop while OPEN</text>
+<path class="dg-line" d="M480 206 V249" marker-end="url(#l3-arrow)"/>
+<path class="dg-line" d="M480 286 V329" marker-end="url(#l3-arrow)"/>
+<text class="dg-label" x="420" y="193" text-anchor="end">last audio, at most 1 s</text>
+<text class="dg-label" x="420" y="273" text-anchor="end">stop message, then close</text>
+<text class="dg-label" x="420" y="340" text-anchor="end">holds end, then freed</text>
+<path class="dg-line" d="M20 360 H429" marker-end="url(#l3-arrow)"/>
+<text class="dg-label" x="20" y="382" text-anchor="start">stop in NEW, RESOLVING or BACKOFF:</text>
+<text class="dg-label" x="20" y="398" text-anchor="start">straight to DONE</text>
+</svg>
+</figure>
+<table>
+<tr><th>States</th><th><code>status</code> shows</th></tr>
+<tr><td><code>NEW</code></td><td>connecting</td></tr>
+<tr><td><code>RESOLVING</code>, <code>CONNECTING</code></td><td>connecting, or reconnecting once it was open before</td></tr>
+<tr><td><code>OPEN</code></td><td>connected</td></tr>
+<tr><td><code>BACKOFF</code></td><td>reconnecting</td></tr>
+<tr><td><code>DRAINING</code>, <code>CLOSING</code></td><td>stopping</td></tr>
+<tr><td><code>DONE</code></td><td>stopped</td></tr>
+</table>
+<p>A <b>retired</b> tap is hidden from lookups, so <code>status</code> answers <code>-ERR no such tap</code>. An API stop and a receiver <code>stop</code> retire the tap at once. A hangup or an unload does not: the tap is retired only in <code>finish</code>. So for a few seconds after a hangup, <code>status</code> still finds the tap and shows "stopping".</p>
+
+<h2>2. Every ending starts the same way</h2>
+<p>Some thread sets <code>stop_requested</code> and a <code>stop_reason</code> under <code>t-&gt;mutex</code>. <code>request_stop</code> and <code>bug_close</code> keep an earlier reason: they see the flag and leave it alone. A receiver <code>stop</code> is different. <code>on_server_text</code> writes <code>server</code> over any earlier reason, unless our own stop message has already gone out. Then the thread wakes the service thread. On its next look at the tap, <code>step</code> calls <code>stop_requested(t)</code>. That is true if the flag is set <em>or</em> the bug's hold bit is already given up.</p>
+<div class="box"><b>Callback.</b> A function you hand to other code, which calls it later. FreeSWITCH calls <code>bug_callback</code> for each audio frame and once more at CLOSE. The <code>type</code> argument says which:
+<pre>	switch (type) {
+	case SWITCH_ABC_TYPE_READ_PING:
+		return bug_read(t, bug);</pre>
+<code>mod_audio_tap.c</code>, <code>bug_callback</code>.</div>
+<div class="box"><b>Function pointer.</b> A variable that holds the address of a function, so code can call it without knowing its name. To register a callback you pass a function pointer. Here <code>ws_callback</code> goes into the table that libwebsockets reads:
+<pre>static const struct lws_protocols protocols[] = {
+	{TAP_PROTOCOL, ws_callback, 0, 4096, 0, NULL, 0},
+	LWS_PROTOCOL_LIST_TERM,</pre>
+<code>tap_ws.c</code>.</div>
+
+<h2>3. Each ending</h2>
+<table>
+<tr><th>Ending</th><th>Starts on</th><th>Bug CLOSE runs on</th><th><code>reason</code></th></tr>
+<tr><td><code>audio_tap &lt;uuid&gt; stop [name] [reason]</code></td><td>API thread: <code>tap_cmd</code> retires the tap, then <code>request_stop</code></td><td>The API thread. <code>remove_bug</code> removes the bug, and its CLOSE runs there.</td><td><code>api</code>, or the reason given</td></tr>
+<tr><td>Receiver sends <code>stop</code></td><td>Service thread: <code>on_server_text</code></td><td>Wherever FreeSWITCH prunes the bug. <code>finished</code> is set, so the next <code>bug_read</code> returns <code>SWITCH_FALSE</code>.</td><td><code>server</code></td></tr>
+<tr><td>Hangup</td><td>FreeSWITCH closes the bug as the call ends</td><td>FreeSWITCH's choice. <code>bug_close</code> sets the reason if none was set.</td><td><code>hangup</code></td></tr>
+<tr><td><code>unload -f mod_audio_tap</code></td><td>Unload thread: <code>mod_audio_tap_shutdown</code></td><td>The unload thread, through <code>stop_open_bugs</code> and <code>request_stop</code></td><td><code>shutdown</code></td></tr>
+<tr><td>Bug could not be added at start</td><td>Start thread: <code>start_tap</code></td><td>None. <code>start_tap</code> gives up the bug's hold itself.</td><td><code>error</code>, never sent: no <code>stopped</code> fires</td></tr>
+</table>
+<p>The tap is listed before its bug is added. Until the add is done, <code>step</code> keeps a <code>NEW</code> tap from connecting (<code>bug_added</code>). If the add fails, <code>start_tap</code> sets <code>t-&gt;refused</code>. The tap never connects, <code>finish</code> fires no <code>stopped</code>, and the API answers <code>-ERR cannot attach the media bug</code>.</p>
+<p>If no reason was set at all, <code>finish</code> uses <code>stopped</code>. A plain <code>unload</code> (no <code>-f</code>) is refused while taps run. The service thread holds a read lock on the module while any tap is listed (<code>module_lock</code> in <code>tap_ws.c</code>).</p>
+
+<h2>4. Drain and close, with deadlines</h2>
+<p>A stop on an <code>OPEN</code> tap calls <code>begin_drain</code>. In the other states the service thread does less:</p>
+<ul>
+<li><code>NEW</code>, <code>BACKOFF</code>, <code>RESOLVING</code>: <code>finish</code> at once. Nothing reaches the receiver.</li>
+<li><code>CONNECTING</code>: <code>kill_conn</code>. When lws reports the end, <code>conn_end</code> calls <code>finish</code>.</li>
+</ul>
+<table>
+<tr><th>Step</th><th>What happens</th><th>Deadline (<code>tap_ws.h</code>)</th></tr>
+<tr><td><code>DRAINING</code></td><td>Queued events go first, then up to <code>TAP_DRAIN_FRAMES</code> (50 frames, 1 s) of audio. After a receiver <code>stop</code>, no audio at all.</td><td>At <code>TAP_DRAIN_MS</code> (2 s), audio stops. At 2 s more, the connection is cut: <code>drain timeout</code>.</td></tr>
+<tr><td><code>CLOSING</code></td><td><code>on_writeable</code> sends the <code>stop</code> message (v1 only) with the reason and counts, then a normal WebSocket close.</td><td>At <code>TAP_CLOSE_MS</code> (2 s), the connection is cut.</td></tr>
+<tr><td><code>DONE</code></td><td><code>finish</code>: frames left in the ring count as <code>drain_dropped</code>, <code>stopped</code> fires once (never for a refused start), the connection hold is given up.</td><td>The tick frees the tap once every hold is gone (lesson 2).</td></tr>
+</table>
+<p class="note">Source: <code>begin_drain</code>, <code>on_writeable</code>, <code>step</code> and <code>finish</code> in <code>tap_ws.c</code>.</p>
+
+<h2>5. Two things that do not end a tap</h2>
+<p><b>Reload.</b> <code>audio_tap reload</code> reads the config and asks the service thread to build a new vhost (the TLS setup) for new connections (<code>tap_ws_reload</code>). Open connections keep their old TLS files until they reconnect. No tap stops. If the service thread is dead, the reload answers <code>-ERR the network thread failed</code> at once. If it does not answer in 5 s, the reload answers <code>-ERR</code> and changes nothing.</p>
+<p><b>Service thread death.</b> If <code>lws_service</code> fails, <code>service_run</code> sets <code>tap_globals.dead</code> and returns. From then on:</p>
+<ul>
+<li>No <code>step</code> runs. No audio is sent, no <code>stopped</code> fires, and no tap is freed.</li>
+<li>The media thread keeps copying. The ring drops the oldest frames, so the call is not slowed.</li>
+<li>Stop and hangup still remove the bug and give up its hold. The tap stays listed.</li>
+<li>New starts answer <code>-ERR the network thread failed: unload and load mod_audio_tap</code>. <code>stats</code> shows <code>network_thread_dead</code> 1.</li>
+<li><code>service_run</code> drops the module read lock as it ends, so a plain <code>unload</code> works. <code>tap_ws_stop</code> then finishes every tap on the unload thread, and <code>stopped</code> fires.</li>
+<li><code>tap_ws_reload</code> checks <code>tap_globals.dead</code> first. A reload answers <code>-ERR the network thread failed: unload and load mod_audio_tap</code> at once, without the 5 s wait.</li>
+</ul>
+
+<h2>6. Check yourself</h2>
+<p>Answer from memory first, then click.</p>
+
+<div class="q" data-correct="0" data-why="remove_bug calls switch_core_media_bug_remove on the API thread, and the bug's CLOSE callback runs there, inside that call.">
+<p>You run <code>audio_tap &lt;uuid&gt; stop</code>. Where does the bug's CLOSE callback run?</p>
+<button>On the API thread, inside remove_bug</button>
+<button>On the service thread, inside finish</button>
+<button>On the media thread, at the next frame</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="request_stop set api first. bug_close sets hangup only if no reason was set, so api stays.">
+<p>You stop a tap with no reason, then the caller hangs up. What reason does <code>stopped</code> carry?</p>
+<button>hangup, because the bug closed last</button>
+<button>stopped, because two reasons clash</button>
+<button>api, because bug_close keeps it</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="begin_drain sets drained to TAP_DRAIN_FRAMES when the server stopped, so on_writeable sends no more frames. On the v1 subprotocol, queued events and the stop message still go.">
+<p>The receiver sends <code>stop</code>. How much more audio does it get?</p>
+<button>Up to 1 s of queued audio</button>
+<button>All audio still in the ring</button>
+<button>None, only events and a stop</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="1" data-why="With no write going through, on_writeable never runs, so the tap never reaches CLOSING. step cuts it at hard_deadline_ms, 2 s plus 2 s after begin_drain, with drain timeout.">
+<p>During the drain, no write goes through (the socket stays full). When is the connection cut?</p>
+<button>At once, when the first write fails</button>
+<button>About 4 s after the drain began</button>
+<button>Never, it waits for the receiver</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="With the service thread gone, nothing runs step or finish. The taps stay listed until unload, where tap_ws_stop finishes and frees them.">
+<p>The service thread has died. What happens to a tap whose call hangs up?</p>
+<button>It stays listed until the module unloads</button>
+<button>The media thread frees it at CLOSE</button>
+<button>It is freed by the next API call</button>
+<div class="fb"></div></div>
+
+<p class="score" id="score"></p>
+
+<h2>Before you go</h2>
+<div class="box"><b>Close this page.</b> From memory, draw the eight states with their arrows. Then write the five endings, each with its <code>reason</code> word and the thread that runs the bug's CLOSE.</div>
+
+<h2>Read next</h2>
+<p>Primary source: <code>step</code> and <code>finish</code> in <a href="../../../tap_ws.c"><code>tap_ws.c</code></a>, then <code>mod_audio_tap_shutdown</code> in <a href="../../../mod_audio_tap.c"><code>mod_audio_tap.c</code></a>. User view: the events table in <a href="../../../docs/REFERENCE.md"><code>docs/REFERENCE.md</code></a>.</p>
+<p>Reference: <a href="../reference/lock-order-and-ownership.html">lock order and ownership</a>, <a href="../reference/c-for-this-repo.html">C for this repo</a>, <a href="../reference/glossary.html">glossary</a>.</p>
+<p>Previous: <a href="0002-who-owns-each-pointer.html">Lesson 2, who owns each pointer</a>. Next: <a href="0004-reading-bug-read.html">Lesson 4, reading bug_read line by line</a>.</p>
+
+<footer>If a line of code does not match this lesson, say so; the code wins.<br>
+Code read: mod_audio_tap <code>main</code>, <code>tap_ws.h</code>, <code>tap_ws.c</code>, <code>mod_audio_tap.c</code>, <code>README.md</code> (unload).</footer>
+</main>
+<script src="../assets/quiz.js"></script>
+</body></html>

@@ -1,0 +1,109 @@
+/* One stylesheet for every lesson and reference page. Spacing is on a 4px grid. */
+:root {
+	--paper: #f8f5ee;
+	--raised: #fdfbf7;
+	--sunk: #efe9df;
+	--ink: #1f1b16;
+	--ink-2: #574e44;
+	--rule: rgba(31, 27, 22, 0.14);
+	--accent: #7a2e1d;
+	--ok: #1f6b3a;
+	--ok-tint: #e5efe6;
+	--bad: #9b1c1c;
+	--bad-tint: #f5e4e0;
+	--serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+	--mono: ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 18px/28px var(--serif); }
+main { max-width: 44rem; margin: 48px auto 64px; padding: 0 16px; }
+p, ul, ol, .lede { max-width: 65ch; }
+p, ul, ol, table, pre, figure, .box { margin: 0 0 16px; }
+ul, ol { padding-left: 24px; }
+li { margin-bottom: 4px; }
+
+/* Type scale: 32, 22, 18, 16, 14 */
+h1 { font-size: 32px; line-height: 40px; font-weight: 500; margin: 0 0 8px; }
+h2 { font-size: 22px; line-height: 28px; font-weight: 500; margin: 40px 0 12px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+b, strong { font-weight: 600; }
+.lede { color: var(--ink-2); margin-bottom: 24px; }
+
+a { color: var(--ink); text-decoration-color: var(--accent); text-underline-offset: 3px; transition: color 120ms ease-out; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Shared course header */
+.course { margin-bottom: 32px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); font-size: 14px; line-height: 20px; color: var(--ink-2); }
+.course .kicker { margin: 0 0 4px; color: var(--accent); }
+.course ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; max-width: none; }
+.course li { margin: 0; }
+.course a[aria-current="page"] { color: var(--ink); text-decoration: none; font-weight: 600; }
+
+/* Code: keycaps inline, quiet blocks */
+code, pre { font-family: var(--mono); }
+code { font-size: 0.82em; padding: 0 4px; background: var(--raised); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { font-size: 14px; line-height: 20px; tab-size: 4; background: var(--sunk); padding: 12px 16px; overflow-x: auto; border: 1px solid var(--rule); }
+pre code, h1 code { font-size: inherit; padding: 0; background: none; border: 0; }
+h1 code { font-size: 0.9em; }
+
+/* Tables */
+table { border-collapse: collapse; width: 100%; font-size: 16px; line-height: 24px; font-variant-numeric: tabular-nums lining-nums; }
+th, td { border-bottom: 1px solid var(--rule); padding: 8px; text-align: left; vertical-align: top; }
+th { font-weight: 600; border-bottom-color: var(--ink-2); }
+/* A wide table scrolls on its own instead of widening the page. */
+@media (max-width: 600px) { table { display: block; overflow-x: auto; } }
+
+/* Concept boxes */
+.box { background: var(--raised); border: 1px solid var(--rule); padding: 16px 20px; }
+.box > :last-child { margin-bottom: 0; }
+.box pre { margin: 8px 0; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--ink-2); }
+
+/* Margin notes: small source lines set off by a hairline, right after what they cite */
+.note { font-size: 14px; line-height: 20px; color: var(--ink-2); padding-left: 12px; border-left: 1px solid var(--rule); }
+
+/* Diagrams */
+figure.diagram { margin: 0 0 16px; }
+figure.diagram svg { display: block; width: 100%; height: auto; max-width: 560px; }
+.diagram pre { margin: 0; }
+.dg-box { fill: var(--raised); stroke: var(--ink-2); stroke-width: 1; }
+.dg-key { fill: var(--raised); stroke: var(--accent); stroke-width: 1.5; }
+.dg-line { fill: none; stroke: var(--ink-2); stroke-width: 1.25; }
+.dg-split { stroke: var(--rule); stroke-width: 1; stroke-dasharray: 4 4; }
+.dg-head { fill: var(--ink-2); }
+.dg-name { font: 14px var(--mono); fill: var(--ink); }
+.dg-label { font: 13px var(--serif); fill: var(--ink-2); }
+.dg-lane { font: 14px var(--serif); fill: var(--ink); }
+
+/* Quiz */
+.q { margin: 24px 0; }
+.q > p { margin: 0 0 8px; font-weight: 600; }
+.q button { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 8px 12px; font: 16px/24px var(--serif); color: var(--ink); background: var(--raised); border: 1px solid var(--rule); cursor: pointer; transition: border-color 120ms ease-out, background-color 120ms ease-out; }
+.q button:hover:not([aria-disabled]) { border-color: var(--accent); }
+.q button[aria-disabled] { cursor: default; }
+.q button.right { border-color: var(--ok); background: var(--ok-tint); }
+.q button.wrong { border-color: var(--bad); background: var(--bad-tint); }
+.q button.right::after { content: " (right answer)"; color: var(--ok); }
+.q button.wrong::after { content: " (your answer)"; color: var(--bad); }
+.fb { font-size: 16px; line-height: 24px; color: var(--ink-2); min-height: 24px; }
+.score { font-weight: 600; }
+
+footer { margin-top: 48px; padding-top: 12px; border-top: 1px solid var(--rule); font-size: 14px; line-height: 20px; color: var(--ink-2); }
+
+@media (prefers-reduced-motion: reduce) {
+	* { transition: none !important; }
+}
+
+@media print {
+	@page { margin: 18mm; }
+	body { background: #fff; font-size: 11pt; line-height: 1.45; }
+	main { max-width: none; margin: 0; padding: 0; }
+	.course ul, .fb, .score { display: none; }
+	.course { margin-bottom: 16px; }
+	a { text-decoration: none; }
+	pre { white-space: pre-wrap; }
+	h2 { break-after: avoid; }
+	pre, figure, .box, .q, tr { break-inside: avoid; }
+	.q button { border: 1px solid #999; background: #fff; }
+}

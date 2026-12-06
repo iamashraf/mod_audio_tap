@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 2: Who owns each pointer</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, lesson 2 of 4</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="0002-who-owns-each-pointer.html" aria-current="page">2. Who owns each pointer</a></li>
+<li><a href="0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="../reference/c-for-this-repo.html">C for this repo</a></li>
+<li><a href="../reference/lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="../reference/glossary.html">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>Who owns each pointer</h1>
+<p class="lede">Win for this lesson: you can say who frees a tap, on which thread, and why it is freed exactly once.</p>
+
+<h2>1. A tap is one block on the heap</h2>
+<p><code>tap_alloc</code> in <code>tap_ws.c</code> makes a tap. It asks for two blocks: the tap itself, and one block for the ring and the frame being built. If either fails, it gives back both and returns <code>NULL</code>.</p>
+<div class="box"><b>Pointer.</b> A variable that holds the address of something else. <code>*</code> in a declaration makes one. <code>-&gt;</code> reads a field through it. Here FreeSWITCH hands back the tap as a <code>void *</code> (an address of unknown type), and the code names its type:
+<pre>static switch_bool_t bug_callback(switch_media_bug_t *bug, void *user_data, switch_abc_type_t type)
+{
+	tap_t *t = user_data;</pre>
+<code>mod_audio_tap.c</code>, <code>bug_callback</code>.</div>
+<div class="box"><b>malloc, calloc, free.</b> <code>malloc(n)</code> asks the heap for <code>n</code> bytes. <code>calloc</code> does the same and fills them with zeros. Both return <code>NULL</code> when there is no memory. <code>free</code> gives the block back. After that, any pointer to it is stale.
+<pre>	t = calloc(1, sizeof(*t));
+	if (!t) { return NULL; }
+	/* malloc gives the ring its max_align_t alignment. */</pre>
+<code>tap_ws.c</code>, <code>tap_alloc</code>.</div>
+
+<h2>2. Lesson 1 simplified the hold count</h2>
+<p>Lesson 1 said "a counter says how many still use it". The code has <b>three</b> kinds of holder, kept in two places. They live in the tap's <code>node</code>, a <code>tap_node_t</code> declared in <code>tap_reg.h</code>.</p>
+<div class="box"><b>Struct.</b> A record: named fields kept together in memory. <code>typedef</code> gives it a short name. The tap puts its registry node <em>first</em>, so the address of the node is the address of the tap:
+<pre>typedef struct tap_s {
+	tap_node_t node; /* first: a node is its tap */
+	pthread_mutex_t mutex;</pre>
+<code>tap_ws.h</code>. That is why <code>(tap_t *)n</code> turns a node pointer into a tap pointer all over the code.</div>
+<table>
+<tr><th>Holder</th><th>Kept as</th><th>Taken</th><th>Given up</th></tr>
+<tr><td>The media bug</td><td>bit <code>TAP_HOLD_BUG</code> in <code>released</code></td><td>At start: <code>tap_reg_add</code> sets <code>released</code> to 0</td><td><code>bug_close</code>, at the end of the bug's CLOSE callback. Or <code>start_tap</code>, if the bug could not be added.</td></tr>
+<tr><td>The connection</td><td>bit <code>TAP_HOLD_CONN</code> in <code>released</code></td><td>At start, the same way</td><td><code>finish</code> in <code>tap_ws.c</code>, once, on the service thread</td></tr>
+<tr><td>API, dialplan, event threads</td><td>counter <code>api_refs</code></td><td><code>tap_reg_add</code> sets 1. <code>tap_reg_get</code>, <code>_get_call</code>, <code>_get_all</code> add 1.</td><td><code>tap_reg_put</code> takes 1 away</td></tr>
+</table>
+<p>The two bits start as "not given up". A tap is free to go only when both bits are set and <code>api_refs</code> is 0.</p>
+<div class="box"><b>Atomic.</b> A variable that threads may read and change at the same time without a lock. Each operation happens whole: no thread sees half of it. <code>released</code> and <code>queued</code> are atomic. <code>api_refs</code> is not, so it is read and changed only under the registry lock:
+<pre>	atomic_int queued;
+	atomic_uint released; /* TAP_HOLD_* bits given up */
+	unsigned api_refs;	  /* guarded by reg mutex */</pre>
+<code>tap_reg.h</code>, <code>struct tap_node</code>.</div>
+<div class="box"><b>Release and acquire.</b> Words about order between threads. A <em>release</em> write promises: every write I made before this is visible to whoever sees this value. An <em>acquire</em> read is the other half: after I see the value, I also see those earlier writes.
+<pre>/* Release, so the holder's writes happen before the bit is seen. */
+void tap_reg_release(tap_node_t *n, unsigned hold)
+{</pre>
+<code>tap_reg.c</code>. The matching acquire read is in <code>tap_reg_unlink_if_done</code>.</div>
+
+<h2>3. Release does not free</h2>
+<p>This is the main point of the lesson. <code>tap_reg_release</code> only sets a bit. <code>tap_reg_put</code> only takes 1 off a counter. Neither one frees anything. One thread checks and frees:</p>
+<figure class="diagram"><pre>  media bug CLOSE ---- tap_reg_release(BUG) --.
+  finish()  ---------- tap_reg_release(CONN) -+--&gt;  node.released, node.api_refs
+  API thread  -------- tap_reg_put() ---------'            |
+                                                           |  every 20 ms
+                                                           v
+  service thread: tick()
+     state == TAP_ST_DONE ?
+     tap_reg_unlink_if_done():  under reg mutex
+         api_refs == 0
+         released == TAP_HOLD_ALL   (both bits)
+         queued == 0                (not waiting for a wake-up)
+       all true: unlink from the list, return 1
+     returned 1 ?  tap_discard(t)   (wipe, then free)</pre></figure>
+<p class="note">Source: <code>tick</code> and <code>tap_discard</code> in <code>tap_ws.c</code>, <code>tap_reg_unlink_if_done</code> in <code>tap_reg.c</code>. The tick runs every <code>TICK_US</code>, which is 20 ms.</p>
+<p>Two other places free a tap. <code>tap_ws_stop</code> does the same check on the unload thread, after the service thread has ended. <code>start_tap</code> calls <code>tap_discard</code> on a tap that <code>tap_reg_add</code> refused, so it was never listed.</p>
+
+<h2>4. Why exactly once, and never too early</h2>
+<ul>
+<li><b>No double free.</b> Only one thread frees a listed tap. <code>tap_reg_unlink_if_done</code> removes the node under the registry lock and returns 1 only that one time. A node off the list is in no later snapshot, so no later tick sees it.</li>
+<li><b>No use after free.</b> Each holder gives up its hold as its very last touch of the tap (the rule in <code>tap_reg.h</code>). In <code>bug_close</code>, <code>tap_ws_wake(t)</code> comes first and <code>tap_reg_release</code> last. Swap them and the tap could be freed before the wake reads it.</li>
+<li><b>The media thread never frees.</b> It cannot know if the service thread is still closing the socket. It only gives up its bit.</li>
+</ul>
+
+<h2>5. Wipe, then free</h2>
+<p><code>tap_discard</code> frees what the tap owns, then wipes the tap before it frees it:</p>
+<pre>	free(t-&gt;mem);
+	/* Wipe the whole tap: metadata, headers and path can hold secrets. */
+	explicit_bzero(t, sizeof(*t));</pre>
+<p><code>free</code> does not clear memory. The next <code>malloc</code> may hand the same bytes to other code. The tap holds a bearer token, a <code>cred</code> and headers, so the whole struct is zeroed first. <code>explicit_bzero</code> is used because the compiler may skip a plain <code>memset</code> on memory that is freed right after.</p>
+
+<h2>6. Owned or borrowed</h2>
+<p><b>Owned</b> means: this code frees it. <b>Borrowed</b> means: someone else frees it, so we may only use it while it is alive.</p>
+<table>
+<tr><th>Field</th><th>Kind</th><th>Who frees it, and the rule</th></tr>
+<tr><td><code>t</code> itself</td><td>Owned by the registry</td><td>Service thread, through <code>tap_discard</code></td></tr>
+<tr><td><code>t-&gt;mem</code></td><td>Owned</td><td><code>tap_discard</code>. <code>t-&gt;ring</code> and the capture frame point <em>into</em> it, so they are never freed alone.</td></tr>
+<tr><td><code>t-&gt;opt.metadata_json</code></td><td>Owned</td><td><code>tap_options_free</code>, which also wipes it</td></tr>
+<tr><td><code>t-&gt;rx.buf</code></td><td>Owned</td><td><code>tap_rx_free</code></td></tr>
+<tr><td><code>t-&gt;mute</code></td><td>Borrowed from the session pool</td><td>Freed with the call. Only the media thread may follow it.</td></tr>
+<tr><td><code>t-&gt;bug</code></td><td>Borrowed from FreeSWITCH</td><td>Set to <code>NULL</code> in <code>bug_close</code>. <code>remove_bug</code> takes a session read lock to keep it alive while used.</td></tr>
+<tr><td><code>t-&gt;layout[]</code></td><td>Borrowed</td><td>Points at string constants in <code>tap_mix_layout</code>. Never freed.</td></tr>
+<tr><td><code>t-&gt;resampler</code></td><td>Owned, bug callbacks only</td><td>Destroyed in <code>bug_read</code> or <code>bug_close</code>. CLOSE may run on another thread (lesson 3), but FreeSWITCH runs it after the last frame callback, under its bug list lock, so the two never overlap.</td></tr>
+<tr><td><code>t-&gt;wsi</code>, <code>t-&gt;vh</code>, <code>t-&gt;dns</code></td><td>Service thread only</td><td>lws owns <code>wsi</code>. <code>vh</code> is shared, counted by <code>users</code>. <code>dns</code> is freed in <code>dns_cancel</code> or <code>dns_answers</code>.</td></tr>
+</table>
+
+<h2>7. Two more C words from this lesson</h2>
+<div class="box"><b>static and const.</b> <code>static</code> on a function means: only this file can call it. <code>const</code> on a pointer means: this function promises not to change what it points at.
+<pre>static int live(const tap_node_t *n, const char *uuid, const char *name)
+{
+	return !n-&gt;retired &amp;&amp; !strcmp(n-&gt;uuid, uuid) &amp;&amp; (!name || !strcmp(n-&gt;name, name));</pre>
+<code>tap_reg.c</code>, <code>live</code>.</div>
+<div class="box"><b>Mutex, in code.</b> You met the idea in lesson 1. Lock, change shared fields, unlock. Keep the code between the two short.
+<pre>	pthread_mutex_lock(&amp;t-&gt;mutex);
+	(void)snprintf(t-&gt;last_error, sizeof(t-&gt;last_error), "%s", why);
+	pthread_mutex_unlock(&amp;t-&gt;mutex);</pre>
+<code>tap_ws.c</code>, <code>set_error</code>.</div>
+
+<h2>8. Check yourself</h2>
+<p>Answer from memory first, then click.</p>
+
+<div class="q" data-correct="2" data-why="tap_reg_release only sets a bit with an atomic OR. The service thread's tick frees the tap once tap_reg_unlink_if_done says nothing holds it.">
+<p>The media bug gives up its hold last. Who frees the tap?</p>
+<button>The media thread, right after it sets the bit</button>
+<button>tap_reg_release, once it sees both bits set</button>
+<button>The service thread, at its next tick</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="The node is the first field of tap_t, so both have the same address. The cast only changes the type the compiler sees.">
+<p>Why does <code>(tap_t *)n</code> give a valid tap from a node pointer?</p>
+<button>The node is the first field of the tap</button>
+<button>The registry copies each tap into its node</button>
+<button>The cast calls a function that finds the tap</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="1" data-why="The wake reads the tap. Once the bit is released the service thread may free the tap, so the release must be the very last access.">
+<p>In <code>bug_close</code>, why is <code>tap_ws_wake</code> called before <code>tap_reg_release</code>?</p>
+<button>The wake must run while t-&gt;mutex is held</button>
+<button>After the release the tap may already be freed</button>
+<button>The release clears the queued flag of the node</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="0" data-why="It lives in the session pool and is freed with the call. Only the media thread, which runs while the call exists, may follow it.">
+<p>Which pointer does the tap borrow from the call itself?</p>
+<button>t-&gt;mute, from the session pool</button>
+<button>t-&gt;mem, from the session pool</button>
+<button>t-&gt;ring, from the call's own buffer</button>
+<div class="fb"></div></div>
+
+<div class="q" data-correct="2" data-why="free leaves the bytes in place for the next malloc. The tap holds tokens and headers, so it is zeroed with explicit_bzero, which the compiler may not skip.">
+<p>Why does <code>tap_discard</code> wipe the tap before <code>free</code>?</p>
+<button>free fails on memory that is not zeroed</button>
+<button>The next start reads its options from it</button>
+<button>free does not clear secrets in the block</button>
+<div class="fb"></div></div>
+
+<p class="score" id="score"></p>
+
+<h2>Before you go</h2>
+<div class="box"><b>Close this page.</b> On paper, write the three kinds of holder, where each one gives its hold up, and the three conditions <code>tap_reg_unlink_if_done</code> checks. Then open <code>tap_reg.h</code> and compare.</div>
+
+<h2>Read next</h2>
+<p>Primary source: the header comment of <a href="../../../tap_reg.h"><code>tap_reg.h</code></a> (17 lines), then <code>tap_reg_unlink_if_done</code> in <a href="../../../tap_reg.c"><code>tap_reg.c</code></a>.</p>
+<p>Reference: <a href="../reference/lock-order-and-ownership.html">lock order and ownership</a>, <a href="../reference/c-for-this-repo.html">C for this repo</a>, <a href="../reference/glossary.html">glossary</a>.</p>
+<p>Previous: <a href="0001-how-a-tap-works.html">Lesson 1, how one tap works</a>. Next: <a href="0003-stop-hangup-unload.html">Lesson 3, stop, hangup and unload</a>.</p>
+
+<footer>If a line of code does not match this lesson, say so; the code wins.<br>
+Code read: mod_audio_tap <code>main</code>, <code>tap_reg.h</code>, <code>tap_reg.c</code>, <code>tap_ws.h</code>, <code>tap_ws.c</code>, <code>mod_audio_tap.c</code>.</footer>
+</main>
+<script src="../assets/quiz.js"></script>
+</body></html>

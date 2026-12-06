@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Glossary: mod_audio_tap</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main>
+<header class="course">
+<p class="kicker">mod_audio_tap, reference</p>
+<nav aria-label="Course">
+<ul>
+<li><a href="../lessons/0001-how-a-tap-works.html">1. How one tap works</a></li>
+<li><a href="../lessons/0002-who-owns-each-pointer.html">2. Who owns each pointer</a></li>
+<li><a href="../lessons/0003-stop-hangup-unload.html">3. Stop, hangup and unload</a></li>
+<li><a href="../lessons/0004-reading-bug-read.html">4. Reading bug_read</a></li>
+<li><a href="c-for-this-repo.html">C for this repo</a></li>
+<li><a href="lock-order-and-ownership.html">Lock order and ownership</a></li>
+<li><a href="glossary.html" aria-current="page">Glossary</a></li>
+</ul>
+</nav>
+</header>
+<h1>Glossary</h1>
+<p class="lede">Terms as this repository uses them. Lessons keep to these words.</p>
+<table>
+<tr><th>Term</th><th>Meaning here</th></tr>
+<tr><td>Media bug</td><td>A FreeSWITCH hook that gives a module a copy of a call's audio as it is read.</td></tr>
+<tr><td>Tap</td><td>One media bug plus its connection to one receiver. Lives on the heap.</td></tr>
+<tr><td>Receiver</td><td>The WebSocket server the audio is sent to.</td></tr>
+<tr><td>Frame</td><td>20 ms of audio. The unit stored in the ring and sent on the wire.</td></tr>
+<tr><td>Ring buffer</td><td>Fixed-size queue between the media thread and the service thread. When full, the oldest frame is dropped.</td></tr>
+<tr><td>Media thread</td><td>The call's own thread inside FreeSWITCH. It runs the bug callback and must never wait on the network.</td></tr>
+<tr><td>Service thread</td><td>The one libwebsockets thread. Owns every connection, write, timer and the final free of a tap.</td></tr>
+<tr><td>Resolver thread</td><td>One of 4 threads that look up host names.</td></tr>
+<tr><td>Mutex</td><td>A lock. Only one thread holds it at a time.</td></tr>
+<tr><td>Lock order</td><td>Registry lock, then tap lock, then config lock. Always this order.</td></tr>
+<tr><td>Hold count</td><td>What keeps a tap alive: two bits (<code>TAP_HOLD_BUG</code>, <code>TAP_HOLD_CONN</code>) and the counter <code>api_refs</code>. Giving up a hold frees nothing: the service thread frees the tap once all are gone (lesson 2).</td></tr>
+<tr><td>Heap</td><td>Memory from <code>malloc</code>, kept until <code>free</code>. Not tied to a call.</td></tr>
+<tr><td>Session pool</td><td>FreeSWITCH memory freed when the call ends.</td></tr>
+<tr><td>Hard mute</td><td>FreeSWITCH stops reading RTP audio for a leg. Adding any media bug clears it (see <code>docs/LIMITS.md</code>).</td></tr>
+<tr><td>Pause</td><td>The tap stops sending audio. Never sends paused audio.</td></tr>
+<tr><td>Registry</td><td>The list of every tap, from start until it is freed (<code>tap_reg.h</code>). Guarded by the registry lock.</td></tr>
+<tr><td>Node</td><td>A tap's entry in the registry (<code>tap_node_t</code>). It is the first field of the tap, so a node pointer is also a tap pointer.</td></tr>
+<tr><td>Bug hold</td><td><code>TAP_HOLD_BUG</code>. Kept by the media bug until its CLOSE callback ends.</td></tr>
+<tr><td>Connection hold</td><td><code>TAP_HOLD_CONN</code>. Kept by the service thread until <code>finish</code>.</td></tr>
+<tr><td>API reference</td><td><code>api_refs</code>. Taken by each lookup (<code>tap_reg_get</code>) and ended with <code>tap_reg_put</code>.</td></tr>
+<tr><td>Retired</td><td>Stopping. Still listed and counted, but hidden from lookups, so a new tap of the same name can start.</td></tr>
+<tr><td>Wake-up</td><td><code>tap_ws_wake</code>: puts a tap on a lock-free stack and wakes the service thread to look at it now, not at the next tick.</td></tr>
+<tr><td>Tick</td><td>The service thread's timer, every 20 ms. It steps every tap and frees the finished ones.</td></tr>
+<tr><td>Owned</td><td>This code frees it.</td></tr>
+<tr><td>Borrowed</td><td>Someone else frees it, so use it only while it is alive. Example: <code>t-&gt;mute</code>, from the session pool.</td></tr>
+<tr><td>Wipe</td><td>Zero memory that held a secret before freeing it, with <code>explicit_bzero</code>.</td></tr>
+<tr><td>Drain</td><td>After a stop: send queued events and at most 1 s of audio, within 2 s, then the <code>stop</code> message.</td></tr>
+<tr><td><code>finish</code></td><td>The service thread's end of a tap: state <code>DONE</code>, fire <code>audio_tap::stopped</code> (not for a refused start), give up the connection hold.</td></tr>
+<tr><td>Stop reason</td><td>The word in <code>audio_tap::stopped</code>: <code>api</code> (or your own), <code>server</code>, <code>hangup</code>, <code>shutdown</code>, <code>error</code>, or <code>stopped</code> if none was set. A later stop or hangup keeps an earlier reason. A receiver <code>stop</code> replaces it.</td></tr>
+<tr><td>Prune</td><td>The bug callback returns <code>SWITCH_FALSE</code>, so FreeSWITCH removes the bug. Happens once <code>finished</code> is set.</td></tr>
+<tr><td>Vhost</td><td>The libwebsockets setup that holds the TLS files. A reload makes a new one for new connections.</td></tr>
+<tr><td>Dead network thread</td><td>The service thread failed. No tap sends or ends until the module is unloaded and loaded again. New starts and reloads answer <code>-ERR</code> at once.</td></tr>
+<tr><td>Pointer</td><td>A variable holding an address. See <a href="c-for-this-repo.html">C for this repo</a> for this and every other C word.</td></tr>
+<tr><td>Atomic</td><td>A variable threads can read and change without a lock, one whole operation at a time.</td></tr>
+<tr><td>Release, acquire</td><td>Order words for atomics. A release write makes earlier writes visible to an acquire read that sees it.</td></tr>
+<tr><td>Callback</td><td>A function handed to other code to call later, through a function pointer.</td></tr>
+</table>
+<p>See also: <a href="c-for-this-repo.html">C for this repo</a> · <a href="lock-order-and-ownership.html">Lock order and ownership</a> · <a href="../lessons/0001-how-a-tap-works.html">Lesson 1</a></p>
+</main></body></html>
