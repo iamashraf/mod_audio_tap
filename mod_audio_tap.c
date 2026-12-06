@@ -66,6 +66,41 @@ static tap_mute_t *mute_state(switch_core_session_t *session)
 	return m;
 }
 
+/* The call's mute state, first brought up to date from mod_conference when the channel is a member: events miss
+ * mutes made before the load, silent joins and suppressed events. Blocks on conference locks, so only a start
+ * calls it, never the media path, with no lock of this module held. */
+static tap_mute_t *seeded_mute_state(switch_core_session_t *session)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	switch_stream_handle_t stream = {0};
+	const char *name;
+	char arg[512];
+	tap_mute_t *m;
+	uint64_t seq;
+	int muted;
+
+	pthread_mutex_lock(&mute_mutex);
+	m = mute_state(session);
+	seq = m->seq;
+	pthread_mutex_unlock(&mute_mutex);
+	if (!switch_channel_test_flag(channel, CF_CONFERENCE)) { return m; }
+	name = switch_channel_get_variable_dup(channel, "conference_name", SWITCH_TRUE, -1);
+	/* Anyone can set the variable: a name that would split into more words asks for every conference. */
+	if (zstr(name) || !strncmp(name, "^^", 2) || strpbrk(name, " \t\r\n'\\") ||
+		(size_t)snprintf(arg, sizeof(arg), "%s json_list compact", name) >= sizeof(arg)) {
+		(void)snprintf(arg, sizeof(arg), "json_list compact");
+	}
+	SWITCH_STANDARD_STREAM(stream);
+	switch_api_execute("conference", arg, NULL, &stream);
+	muted = tap_conf_muted(stream.data, switch_core_session_get_uuid(session));
+	switch_safe_free(stream.data);
+	pthread_mutex_lock(&mute_mutex);
+	/* An event that set the state during the query wins. seq stays, so later events still apply. */
+	if (muted >= 0 && m->seq == seq) { atomic_store(&m->muted, muted); }
+	pthread_mutex_unlock(&mute_mutex);
+	return m;
+}
+
 /* Mute and hold of conference members, tracked from module load, tapped or not. Runs on an event thread. */
 static void on_conference_event(switch_event_t *event)
 {
@@ -600,6 +635,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	tap_url_t url;
 	const char *url_text;
 	tap_t *t = NULL;
+	tap_mute_t *mute;
 	int channels, rc, send_cred = 0;
 	switch_status_t status = SWITCH_STATUS_FALSE;
 	const char *withheld = NULL;
@@ -683,6 +719,8 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 			send_cred = 1;
 		}
 	}
+	/* Before the tap is listed, so a stop never waits on this. */
+	mute = seeded_mute_state(session);
 	channels = opt.mix == TAP_MIX_STEREO ? 2 : 1;
 	t = tap_alloc((size_t)conf->buffer_seconds * (1000 / TAP_FRAME_MS), opt.rate, channels);
 	if (!t) {
@@ -736,9 +774,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 		/* Apart, so a muted caller can be silenced alone; tap_pcm_own mixes them. */
 		flags |= SMBF_READ_STREAM | SMBF_WRITE_STREAM | SMBF_STEREO;
 	}
-	pthread_mutex_lock(&mute_mutex);
-	t->mute = mute_state(session);
-	pthread_mutex_unlock(&mute_mutex);
+	t->mute = mute;
 	/* Never attach once an unload has begun. */
 	if (!atomic_load(&tap_globals.accepting) || switch_core_media_bug_add(session, BUG_NAME, t->opt.name, bug_callback,
 																		  t, 0, flags, &bug) != SWITCH_STATUS_SUCCESS) {

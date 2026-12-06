@@ -414,6 +414,30 @@ static void test_mute_next(void)
 #undef EV
 }
 
+/* mod_conference's json_list: muted or held, not, or no answer. */
+static void test_conf_muted(void)
+{
+	const char *list = "[{\"members\":[{\"type\":\"recording_node\"},"
+					   "{\"uuid\":\"u1\",\"flags\":{\"can_speak\":true,\"hold\":false}}]},"
+					   "{\"members\":[{\"uuid\":\"u2\",\"flags\":{\"can_speak\":false,\"hold\":false}},"
+					   "{\"uuid\":\"u3\",\"flags\":{\"can_speak\":false,\"hold\":true}},"
+					   "{\"uuid\":\"u4\",\"flags\":{\"can_speak\":true,\"hold\":true}},"
+					   "{\"uuid\":\"u5\",\"flags\":{\"can_speak\":1,\"hold\":false}},"
+					   "{\"uuid\":\"u6\"}]}]";
+
+	assert(tap_conf_muted(list, "u1") == 0);
+	assert(tap_conf_muted(list, "u2") == 1);
+	assert(tap_conf_muted(list, "u3") == 1);
+	assert(tap_conf_muted(list, "u4") == 1);
+	assert(tap_conf_muted(list, "u5") == -1);
+	assert(tap_conf_muted(list, "u6") == -1);
+	assert(tap_conf_muted(list, "u") == -1);
+	assert(tap_conf_muted("-ERR Conference a not found\n", "u1") == -1);
+	assert(tap_conf_muted("[{\"members\":[", "u1") == -1);
+	assert(tap_conf_muted("", "u1") == -1);
+	assert(tap_conf_muted(NULL, "u1") == -1);
+}
+
 /* The tapped leg's own audio in each mix. */
 static void test_pcm_own(void)
 {
@@ -441,6 +465,7 @@ int main(void)
 {
 	test_ev_push();
 	test_mute_next();
+	test_conf_muted();
 	test_pcm_own();
 	test_secret_read();
 	test_rate();

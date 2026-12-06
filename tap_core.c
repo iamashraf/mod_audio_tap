@@ -6,6 +6,8 @@
 
 #include "tap_core.h"
 
+#include "tap_json.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,6 +420,30 @@ int tap_mute_next(int muted, uint64_t *last_seq, const char *action, const char 
 	}
 	*last_seq = seq;
 	return next;
+}
+
+int tap_conf_muted(const char *json, const char *uuid)
+{
+	cJSON *root = json ? cJSON_Parse(json) : NULL;
+	const cJSON *conference, *member;
+	int muted = -1;
+
+	cJSON_ArrayForEach(conference, root)
+	{
+		cJSON_ArrayForEach(member, cJSON_GetObjectItemCaseSensitive(conference, "members"))
+		{
+			const cJSON *id = cJSON_GetObjectItemCaseSensitive(member, "uuid");
+			const cJSON *flags = cJSON_GetObjectItemCaseSensitive(member, "flags");
+			const cJSON *speak = cJSON_GetObjectItemCaseSensitive(flags, "can_speak");
+			const cJSON *hold = cJSON_GetObjectItemCaseSensitive(flags, "hold");
+
+			if (cJSON_IsString(id) && !strcmp(id->valuestring, uuid) && cJSON_IsBool(speak) && cJSON_IsBool(hold)) {
+				muted = cJSON_IsFalse(speak) || cJSON_IsTrue(hold);
+			}
+		}
+	}
+	cJSON_Delete(root);
+	return muted;
 }
 
 /* The same sum as switch_core_media_bug_read makes of a bug without SMBF_STEREO. */

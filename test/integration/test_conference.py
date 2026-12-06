@@ -387,19 +387,31 @@ def test_known_gap_leak_after_mute(rooms, conference, ev):
 
 
 def test_known_gap_suppressed_mute_events(rooms, conference, ev):
-    """Known gap: with suppress-events mute-member,hold-member the module hears of no mute, and the tap
-    carries the muted member's real audio."""
+    """suppress-events mute-member,hold-member also hides unmute and unhold: FreeSWITCH has one flag for each
+    pair. A start still finds the member muted or held. Known gap: a change after the start is not heard of
+    until another start on the call."""
     rx, room = receiver("conf-suppressed"), rooms("suppressed")
     (a, ua), (b, _) = room.join(), room.join()
-    tap(conference, ua, rx)
     room.cmd("mute", ua)
+    tap(conference, ua, rx)
     a.speak(0x25)
     room.cmd("unmute", ua)
+    a.speak(0x31)  # the gap: still silent
+    tap(conference, ua, rx, name="again")  # this start finds the unmute, for every tap on the call
+    a.speak(0x32)
     room.cmd("hold", ua)
-    a.speak(0x26)
-    assert b.got[0x25] == 0 and b.got[0x26] == 0
-    conn, = finish(conference, ev, rx, ua)
-    assert heard(conn, 0x25) > SPOKEN and heard(conn, 0x26) > SPOKEN and mutes(conn) == []
+    a.speak(0x26)  # the gap: real audio
+    tap(conference, ua, rx, name="held")
+    a.speak(0x34)
+    assert b.got[0x25] == 0 and b.got[0x26] == 0 and b.got[0x34] == 0
+    assert b.got[0x31] > SPOKEN and b.got[0x32] > SPOKEN
+    conns = finish(conference, ev, rx, ua)
+    first, again, held = (by_tap(conns, ua, n) for n in ("default", "again", "held"))
+    assert heard(first, 0x25) == 0 and heard(first, 0x31) == 0
+    assert heard(first, 0x32) > SPOKEN and heard(first, 0x26) > SPOKEN
+    assert [heard(c, 0x34) for c in (first, again, held)] == [0, 0, 0]
+    assert mutes(first) == ["mute", "unmute", "mute"] and mutes(again) == ["mute"] and mutes(held) == ["mute"]
+    assert first["events"][0]["ts_ms"] == 0
 
 
 def test_known_gap_suppressed_del_member(rooms, conference, ev):
@@ -415,25 +427,27 @@ def test_known_gap_suppressed_del_member(rooms, conference, ev):
     assert heard(conn, 0x27) == 0 and mutes(conn) == ["mute"]
 
 
-def test_known_gap_silent_entry_joined_muted(rooms, conference, ev):
-    """Known gap: with conference_silent_entry there is no add-member event, so a member who joins muted
-    is heard by the tap until another event says muted."""
+def test_silent_entry_joined_muted(rooms, conference, ev):
+    """With conference_silent_entry there is no add-member event. The start asks the conference."""
     rx, room = receiver("conf-silent"), rooms()
     room.join()
     a, ua = room.join("+flags{mute}", variables=",conference_silent_entry=true")
     tap(conference, ua, rx)
     a.speak(0x28)
+    room.cmd("unmute", ua)
+    a.speak(0x33)
     conn, = finish(conference, ev, rx, ua)
-    assert heard(conn, 0x28) > SPOKEN and mutes(conn) == []
+    assert heard(conn, 0x28) == 0 and heard(conn, 0x33) > SPOKEN and mutes(conn) == ["mute", "unmute"]
+    assert conn["events"][0]["ts_ms"] == 0
 
 
+@pytest.mark.parametrize("verb", ["mute", "hold"])
 @pytest.mark.parametrize("how", ["reload", "unload -f and load"])
-def test_known_gap_muted_before_module_load(rooms, conference, ev, how):
-    """Known gap: the state is tracked from module load. A member muted before it is heard until its
-    next mute or hold event."""
-    rx, room = receiver(f"conf-load-{len(how)}"), rooms()
+def test_muted_before_module_load(rooms, conference, ev, how, verb):
+    """A member muted or held before the load sent its event to nobody. The start asks the conference."""
+    rx, room = receiver(f"conf-load-{len(how)}-{verb}"), rooms()
     (a, ua), _ = room.join(), room.join()
-    room.cmd("mute", ua)
+    room.cmd(verb, ua)
     if how == "reload":
         assert conference.api("reload mod_audio_tap").startswith("+OK")
     else:
@@ -442,10 +456,10 @@ def test_known_gap_muted_before_module_load(rooms, conference, ev, how):
     assert t.configure(conference) == "+OK"
     tap(conference, ua, rx)
     a.speak(0x29)
-    room.cmd("mute", ua)
+    room.cmd("un" + verb, ua)
     a.speak(0x2A)
     conn, = finish(conference, ev, rx, ua)
-    assert heard(conn, 0x29) > SPOKEN and heard(conn, 0x2A) == 0 and mutes(conn) == ["mute"]
+    assert heard(conn, 0x29) == 0 and heard(conn, 0x2A) > SPOKEN and mutes(conn) == ["mute", "unmute"]
 
 
 def test_known_gap_relate_nospeak(rooms, conference, ev):
