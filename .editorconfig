@@ -10,6 +10,9 @@ trim_trailing_whitespace = true
 indent_style = tab
 tab_width = 4
 
+[*.patch]
+trim_trailing_whitespace = false
+
 [Makefile]
 indent_style = tab
 
