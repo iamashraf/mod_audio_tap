@@ -44,7 +44,8 @@ static atomic_int stuck;
 
 /* Event handlers, touched at load and shutdown only. */
 static switch_event_node_t *dtmf_node, *hold_node, *unhold_node, *conference_node;
-static switch_mutex_t *reload_mutex;
+/* One reload at a time. Not recursive: reload() is not re-entered. */
+static pthread_mutex_t api_reload_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 #define MUTE_KEY "audio_tap_mute"
 /* Guards making a channel's tap_mute_t and its epoch and seq. No lock is taken while it is held, bar
@@ -1082,7 +1083,7 @@ static switch_status_t reload(char *err, size_t errlen)
 		(void)snprintf(err, errlen, "out of memory");
 		return SWITCH_STATUS_FALSE;
 	}
-	switch_mutex_lock(reload_mutex);
+	pthread_mutex_lock(&api_reload_mutex);
 	status = read_config(conf, err, errlen);
 	if (status == SWITCH_STATUS_SUCCESS) { status = tap_ws_reload(conf, err, errlen); }
 	if (status == SWITCH_STATUS_SUCCESS) {
@@ -1090,7 +1091,7 @@ static switch_status_t reload(char *err, size_t errlen)
 		tap_globals.conf = *conf;
 		pthread_mutex_unlock(&tap_globals.conf_mutex);
 	}
-	switch_mutex_unlock(reload_mutex);
+	pthread_mutex_unlock(&api_reload_mutex);
 	if (status == SWITCH_STATUS_TIMEOUT) {
 		/* The service thread owns conf now, and wipes and frees it. */
 		return SWITCH_STATUS_FALSE;
@@ -1300,8 +1301,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	dtmf_node = hold_node = unhold_node = conference_node = NULL;
 	tap_globals.pool = pool;
 	tap_globals.mute_epoch = tap_mono_us();
-	if (tap_reg_init(&tap_globals.reg) || pthread_mutex_init(&tap_globals.conf_mutex, NULL) ||
-		switch_mutex_init(&reload_mutex, SWITCH_MUTEX_NESTED, pool) != SWITCH_STATUS_SUCCESS) {
+	if (tap_reg_init(&tap_globals.reg) || pthread_mutex_init(&tap_globals.conf_mutex, NULL)) {
 		return SWITCH_STATUS_FALSE;
 	}
 	conf = calloc(1, sizeof(*conf));

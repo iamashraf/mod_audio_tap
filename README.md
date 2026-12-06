@@ -46,7 +46,7 @@ These steps were run once on Linux. FreeSWITCH ran in a container built from `ma
 
 ## Build from source
 
-You need FreeSWITCH with its headers and `freeswitch.pc`, libwebsockets 4.5 or later built as below, OpenSSL headers, a C compiler and make.
+You need FreeSWITCH with its headers and `freeswitch.pc`, libwebsockets 4.5 or later built as below, OpenSSL headers, a C compiler and make. The module is built and tested on Linux only. It uses pthreads, C11 atomics and `explicit_bzero`.
 
 ```sh
 make
