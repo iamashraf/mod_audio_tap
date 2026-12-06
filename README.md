@@ -67,14 +67,14 @@ The pull request explains why:
 
 The fix flushes only when the mute state changes. The module cannot fix this itself, because the flush happens inside the FreeSWITCH call that adds its media bug.
 
-- `Containerfile` applies it. For your own build, run in the FreeSWITCH source tree before building:
+- A copy is in [patches/freeswitch-3248.patch](patches/freeswitch-3248.patch) (MPL-1.1), and `Containerfile` applies it. For your own build, run in the FreeSWITCH source tree before building:
 
   ```sh
-  curl -fsSL https://github.com/signalwire/freeswitch/commit/c13adcc48c13477680091a1cb235fe694e03dc31.patch | git apply
+  git apply /path/to/mod_audio_tap/patches/freeswitch-3248.patch
   ```
 
 - The module loads and works without the patch. It cannot detect or prevent the loss.
-- Measured with 30 tap starts on one SIP call, each with 100 packets queued: 2550 packets flushed without the patch, 0 with it. An integration test also queues 30 numbered frames just before a start. With the patch they reach the tap, except any the call reads before the tap attaches. Without it they are lost.
+- Measured with 30 tap starts on one SIP call, each with 100 packets queued: 2550 packets flushed without the patch, 0 with it. An integration test also queues 60 numbered frames just before a start. With the patch they reach the tap, except any the call reads before the tap attaches. Without it they are lost.
 - A start on a hard-muted channel still unmutes and flushes it.
 
 ### libwebsockets build options

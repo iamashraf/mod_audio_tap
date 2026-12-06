@@ -1993,7 +1993,7 @@ def test_dead_service_thread_refuses_starts(fs, ev):
     rx.kill()
 
 
-PACED, BURST, AFTER = 10, 30, 10  # test_queued_frames_reach_tap, in 20 ms frames
+PACED, BURST, AFTER = 10, 60, 10  # test_queued_frames_reach_tap, in 20 ms frames
 
 
 def ulaw(byte):
@@ -2088,6 +2088,8 @@ def test_queued_frames_reach_tap(sofia):
         _, (caller, _agent) = channels(conn["wav"])
         seen = collections.Counter(caller)
         got = [f for f in range(1, PACED + BURST + AFTER + 1) if seen[ulaw(f)] >= 150]
-        # The first few burst frames may be read before the tap is attached; everything after them must arrive.
-        assert got and got[0] <= PACED + BURST // 2, got
+        # The call reads one burst frame per 20 ms until the tap attaches, so a slow start loses the first ones.
+        # Without the FreeSWITCH patch the whole burst is flushed and got[0] > PACED + BURST. The margin of 10
+        # keeps that apart and still allows a start of about 1 s.
+        assert got and got[0] <= PACED + BURST - 10, got
         assert got == list(range(got[0], PACED + BURST + AFTER + 1)), got

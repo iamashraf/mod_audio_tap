@@ -39,7 +39,7 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cache/base.tar
-          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk') }}
+          key: freeswitch-base-${{ runner.os }}-${{ hashFiles('Containerfile', 'versions.env', 'conf/base/**', 'mk/*.mk', 'patches/**') }}
       - name: FreeSWITCH base image
         run: make base-cached
       - name: Memory or thread check
