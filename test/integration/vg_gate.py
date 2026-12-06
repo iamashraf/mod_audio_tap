@@ -197,9 +197,13 @@ KNOWN = [
      "A FreeSWITCH core race, not a module one: a session's SSF_* flags share a plain word that the session "
      "thread changes in read_frame without a lock, while switch_core_media_bug_add and _remove set "
      "SSF_MEDIA_BUG_TAP_ONLY and switch_core_session_read_lock_hangup tests SSF_DESTROYED on the API thread. "
+     "The session thread also tests and clears flags in switch_core_session_running, _reset, _hangup_state "
+     "and read_lock_hangup, seen when a stop on the API thread meets a hangup or a playback. "
      "The module only calls the public media bug API.",
      lambda r, src: race(r) and r.size() == 4 and r.alloc_by("switch_core_session_request_uuid")
-     and pair(r, fn_in("switch_core_session_read_frame", "switch_core_session_write_frame"),
+     and pair(r, fn_in("switch_core_session_read_frame", "switch_core_session_write_frame",
+                       "switch_core_session_running", "switch_core_session_reset",
+                       "switch_core_session_hangup_state", "switch_core_session_read_lock_hangup"),
               lambda f: f.fn.startswith("switch_core_media_bug_")
               or f.fn in ("switch_core_session_read_lock_hangup", "switch_core_session_read_lock"))),
     ("timer-globals-in-log",

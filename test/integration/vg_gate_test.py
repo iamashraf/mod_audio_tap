@@ -146,6 +146,19 @@ def line_race(a, b):
         "This conflicts with a previous write of size 4 by thread #2", f"two tap_x.c {b}") + SEP + END
 
 
+# real (m2 helgrind run): the session thread reads its flags word while a stop removes the bug on the API thread
+SESSION_ALLOC = stack(" Address 0xdb1c260 is 80 bytes inside a block of size 36,864 alloc'd",
+                      "malloc vg_replace_malloc.c 446",
+                      "switch_core_session_request_uuid switch_core_session.c 2448")
+FLAGS = (SEP + stack("Possible data race during read of size 4 at 0xDB1C260 by thread #55",
+                     "switch_core_session_running switch_core_session.c 1505",
+                     "switch_channel_perform_hangup switch_channel.c 3443")
+         + stack("This conflicts with a previous write of size 4 by thread #20",
+                 "switch_core_media_bug_remove switch_core_media_bug.c 1380", "remove_bug mod_audio_tap.c 517")
+         + SESSION_ALLOC)
+# synthetic: the same word written by the module itself
+FLAGS_OURS = FLAGS.replace("switch_core_media_bug_remove (switch_core_media_bug.c:1380)", "remove_bug (mod_audio_tap.c:515)")
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -172,6 +185,8 @@ CASES = [
     ("wake_next handoff passes", line_race(4, 5), 0),
     ("wake_next line with a second access fails", line_race(11, 5), 1),
     ("wake_next line with another member fails", line_race(12, 5), 1),
+    ("session flags word on the session thread passes", HELGRIND + FLAGS + SEP + END, 0),
+    ("session flags word written by the module fails", HELGRIND + FLAGS_OURS + SEP + END, 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]
