@@ -178,6 +178,29 @@ API_LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock 
 API_OURS = API_LOCATE.replace("switch_core_session_perform_locate (switch_core_session.c:126)",
                               "tap_reg_add (tap_reg.c:60)")
 
+# real: the module read lock (shown at the service thread's tryrdlock), then the stop's locate
+MODULE_LOCATE = (ORDER + stack("Observed (incorrect) order is: acquisition of lock at 0x2", TRY,
+                               "fspr_thread_rwlock_tryrdlock thread_rwlock.c 81", "module_lock tap_ws.c 1362")
+                 + stack(" followed by a later acquisition of lock at 0x1", TRY,
+                         "switch_core_session_read_lock switch_core_rwlock.c 88",
+                         "switch_core_session_perform_locate switch_core_session.c 135", "remove_bug mod_audio_tap.c 515"))
+# real: the bug codec's interface lock released by the thread that removes the last bug
+UNLOCK = SEP + """==1== Thread #55 unlocked lock at 0x7A24098 currently held by thread #42
+==1==    at 0x48945B4: pthread_rwlock_unlock_WRK (hg_intercepts.c:2910)
+==1==    by 0x494EDDF: switch_core_codec_destroy (switch_core_codec.c:964)
+==1==    by 0x495F7F7: switch_core_media_bug_remove (switch_core_media_bug.c:1366)
+==1==    by 0x99364D3: remove_bug (mod_audio_tap.c:517)
+==1==
+==1==  Lock at 0x7A24098 was first observed
+==1==    at 0x4891BA4: pthread_rwlock_init_WRK (hg_intercepts.c:2251)
+==1==    by 0x4A6CF1B: fspr_thread_rwlock_create (thread_rwlock.c:49)
+==1==    by 0x49D2E2B: switch_loadable_module_create_interface (switch_loadable_module.c:3263)
+==1==    by 0x49A9E43: core_pcm_load (switch_pcm.c:424)
+==1==
+"""
+# synthetic: the module unlocks a lock it does not hold
+UNLOCK_OURS = UNLOCK.replace("switch_core_codec_destroy (switch_core_codec.c:964)", "remove_bug (mod_audio_tap.c:516)")
+
 CASES = [
     ("RTP flush under bug add fails (FreeSWITCH patch lost)", HELGRIND + RTP_FLUSH + SEP + END, 1),
     ("SIP session lock order passes", HELGRIND + SESSION_ORDER + SEP + END, 0),
@@ -210,6 +233,9 @@ CASES = [
     ("module rdlock against an API read lock fails", HELGRIND + MODULE_WAIT + SEP + END, 1),
     ("API read lock then locate passes", HELGRIND + API_LOCATE + SEP + END, 0),
     ("API read lock then a module lock fails", HELGRIND + API_OURS + SEP + END, 1),
+    ("module read lock then locate passes", HELGRIND + MODULE_LOCATE + SEP + END, 0),
+    ("codec interface unlocked by the bug remover passes", HELGRIND + UNLOCK + SEP + END, 0),
+    ("lock unlocked by the module fails", HELGRIND + UNLOCK_OURS + SEP + END, 1),
     ("no module frame fails", MEMCHECK + END, 1),
     ("no ERROR SUMMARY fails", MEMCHECK + KEPT_POOL, 1),
 ]

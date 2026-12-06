@@ -191,12 +191,29 @@ def api_lock_then_locate(r):
         return False
     first = [f for d, f in r.causes if d.startswith("Observed (incorrect) order")]
     later = [f for d, f in r.causes if d.startswith("followed by a later acquisition")]
-    return (len(first) >= 1 and "rdlock" in first[0][0].fn
-            and has(first[0], "switch_loadable_module_get_api_interface", "switch_api_execute")
-            and not any(f.ours for f in first[0])
+    # The earlier lock is the API interface or its module's read lock. Helgrind prints a read lock's latest
+    # acquisition, so the module lock may show as the service thread's module_lock tryrdlock.
+    api = first and "rdlock" in first[0][0].fn and has(first[0], "switch_loadable_module_get_api_interface",
+                                                        "switch_api_execute") and not any(f.ours for f in first[0])
+    service = first and "tryrdlock" in first[0][0].fn and getattr(lock_caller(first[0]), "fn", None) == "module_lock"
+    return (len(first) >= 1 and (api or service)
             and len(later) >= 1 and has(later[0], "switch_core_session_perform_locate")
             and only_calls(later[0], "switch_core_session_perform_locate")
             and all(not any(f.ours for f in s) for s in first[1:] + later[1:]))
+
+
+def codec_unlock_elsewhere(r):
+    """FreeSWITCH's UNPROTECT_INTERFACE in switch_core_codec_destroy, under switch_core_media_bug_remove, on a
+    lock created as a FreeSWITCH interface lock."""
+    if not re.match(r"Thread #\d+ unlocked lock at 0x\w+ currently held by thread #\d+", r.head):
+        return False
+    stacks = [f for _, f in r.causes]
+    made = [f for d, f in r.stacks if d.startswith("Lock at 0x")]
+    return (len(stacks) == 1 and "rwlock_unlock" in stacks[0][0].fn
+            and [f.fn for f in stacks[0][1:3]] == ["switch_core_codec_destroy", "switch_core_media_bug_remove"]
+            and only_calls(stacks[0], "switch_core_media_bug_remove")
+            and len(made) == 1 and any(f.fn in ("switch_loadable_module_create_interface",
+                                                "switch_loadable_module_create_module_interface") for f in made[0]))
 
 
 # Each rule: (name, why, test(report, srcdir)).
@@ -270,8 +287,16 @@ KNOWN = [
      "switch_api_execute holds the API interface read lock for the whole command, and a command that names a "
      "call locates it (session hash mutex, then the session tryrdlock). The interface lock is only write-taken "
      "by unload's trywrlock_timeout, which waits for nothing while it holds it, so the order cannot deadlock. "
-     "Seen when a stop comes from a second event socket.",
+     "The same holds for the module's own read lock (PROTECT_INTERFACE's parent lock, and module_lock's "
+     "tryrdlock). Seen when a stop comes from a second event socket.",
      lambda r, src: api_lock_then_locate(r)),
+    ("codec-interface-unlock-elsewhere",
+     "switch_core_codec_init read-locks the codec interface and its module (PROTECT_INTERFACE) on the session "
+     "thread that first needs the media bug codec; switch_core_media_bug_remove destroys that codec, and "
+     "UNPROTECT_INTERFACE read-unlocks them, on the thread that removes the last bug (a stop from the API). A "
+     "read unlock only drops a reader count, so another thread may do it; FreeSWITCH does the same for any API "
+     "bug removal. The module only calls switch_core_media_bug_remove.",
+     lambda r, src: codec_unlock_elsewhere(r)),
     ("vg-kept-module-pool",
      "The service thread's pool comes from the module pool (tap_ws_start). With -vg FreeSWITCH keeps module "
      "pools at shutdown (switch_loadable_module.c do_shutdown, SCF_VG), so memcheck calls it possibly lost.",
