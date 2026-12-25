@@ -43,7 +43,7 @@ Each value comes from the first source that has it:
 - Options: the argument, then `audio_tap_options`. This includes `give_up_ms` and `give_up_on_permanent_error`. Each falls back to its config value. They have no variable of their own.
 - Authorization: `auth.bearer`, then `audio_tap_bearer`, then the config `auth-bearer` or `cred`. `audio_tap_bearer` must be set on the channel. A global variable of that name is ignored, with a warning, because any event socket user can read it.
 
-The module sets two variables per tap, where `<name>` is the tap name. A dialplan can read them with `${audio_tap_<name>_state}`, and `uuid_getvar` shows them. The variables follow the tap while the call is up. After a hangup the module cannot set them, so they keep their last value, often `connected`. Read the reason from the `stopped` event instead.
+The module sets two variables per tap (and a third, `audio_tap_<name>_gen`, for its own use), where `<name>` is the tap name. A dialplan can read them with `${audio_tap_<name>_state}`, and `uuid_getvar` shows them. The variables follow the tap while the call is up. After a hangup the module cannot set them, so they keep their last value, often `connected`. Read the reason from the `stopped` event instead.
 
 | Variable | Values |
 |---|---|

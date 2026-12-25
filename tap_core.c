@@ -244,6 +244,16 @@ uint64_t tap_outage_start(uint64_t down_since_ms, uint64_t open_since_ms, uint64
 	return down_since_ms && !tap_stable(open_since_ms, lost_ms) ? down_since_ms : lost_ms;
 }
 
+int tap_gen_current(const char *current, uint64_t mine)
+{
+	char *end;
+	unsigned long long seen;
+
+	if (!current || !*current) { return 1; }
+	seen = strtoull(current, &end, 10);
+	return *end || mine >= seen;
+}
+
 uint32_t tap_backoff_ms(unsigned failures, tap_fail_t cls, uint32_t min_ms, uint32_t max_ms, uint32_t rnd)
 {
 	uint64_t base = min_ms;

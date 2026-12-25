@@ -274,6 +274,16 @@ static void test_give_up(void)
 	assert(!tap_give_up(5000, 4000, 2000)); /* a clock that went back */
 }
 
+static void test_gen_current(void)
+{
+	assert(tap_gen_current(NULL, 5) && tap_gen_current("", 5) && tap_gen_current("junk", 5));
+	assert(tap_gen_current("4", 5) && tap_gen_current("5", 5)); /* itself: every state change writes */
+	assert(!tap_gen_current("6", 5));
+	assert(!tap_gen_current("6", 0) && tap_gen_current("0", 0));
+	assert(tap_gen_current("17000000000000", 17000000000001ULL));
+	assert(!tap_gen_current("17000000000002", 17000000000001ULL));
+}
+
 static void test_outage_start(void)
 {
 	/* An open connection counts as stable from TAP_STABLE_MS on. */
@@ -286,7 +296,7 @@ static void test_outage_start(void)
 	/* A connection open for TAP_STABLE_MS or more starts a new outage at the loss time. */
 	assert(tap_outage_start(5000, 6000, 6000 + TAP_STABLE_MS) == 6000 + TAP_STABLE_MS);
 	assert(tap_outage_start(5000, 6000, 90000) == 90000);
-	/* The step already cleared the outage: the loss time starts it. */
+	/* No outage recorded: the loss time starts it. */
 	assert(tap_outage_start(0, 6000, 6001) == 6001);
 }
 
@@ -569,6 +579,7 @@ int main(void)
 	test_fail_permanent();
 	test_give_up();
 	test_outage_start();
+	test_gen_current();
 	test_window();
 	test_rand();
 	test_rfc3339();

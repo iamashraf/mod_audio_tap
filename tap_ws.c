@@ -926,18 +926,12 @@ static void established(tap_t *t, struct lws *wsi)
 	size_t i, kept = 0;
 	cJSON *o;
 
-	/* A tap that gave up reports no connection: drop this one, with no connect event. */
-	if (t->gave_up) {
-		t->wsi = wsi;
-		kill_conn(t);
-		return;
-	}
 	t->wsi = wsi;
 	t->established_once = 1;
 	t->rx.len = 0; /* part of a message from the last connection */
 	t->rx.refused = 0;
 	t->naddr = t->addr_next = 0; /* a reconnect looks the name up again */
-	/* down_since_ms stays until the connection is stable (step) */
+	/* down_since_ms stays: conn_end starts a new outage if this connection turns out stable */
 	t->open_since_ms = now;
 	t->network_logged = t->refused_logged = 0;
 	t->last_pong_ms = now;
@@ -1392,7 +1386,6 @@ static void step(tap_t *t, uint64_t now)
 			begin_drain(t, now);
 			break;
 		}
-		if (t->down_since_ms && tap_stable(t->open_since_ms, now)) { t->down_since_ms = 0; }
 		if (now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
 			if (!t->filter_error[0]) {
 				(void)snprintf(t->filter_error, sizeof(t->filter_error), "ping timeout");

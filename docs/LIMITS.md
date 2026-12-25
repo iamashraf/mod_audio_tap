@@ -101,4 +101,6 @@ A start on a conference member asks mod_conference for its state with `conferenc
 | The URL path is not hidden in logs, events or `status`. The query is. | Never put a token in the path. | Code |
 | Over `ws://`, custom `headers` and the URL query go in clear text. Only bearer tokens and `cred` are kept off `ws://`. | Put secrets in a bearer or `cred`, or use `wss://`. | Code, Test |
 | Options text is wiped, refused or not, except when cJSON runs out of memory halfway through a parse, and except the caller's own copy (API argument, channel variable). | A memory dump may hold them. | Code, Test |
+| `stopped` and `give_up` events can still be dropped: past the extra slots the event queue keeps for them, or when `malloc` fails. The channel variables are still set. | Watch `event_queue_dropped` in `stats`. Read `audio_tap_<name>_state` when an event may be missing. | Code |
+| Each tap state change adds a FreeSWITCH session lookup and variable writes on the network thread. The cost is not measured. | Many taps that flap together make that thread slower. | Code |
 | The libwebsockets log level and log function are process wide. | Another module using libwebsockets shares them. | Code |

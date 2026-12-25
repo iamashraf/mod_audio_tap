@@ -212,10 +212,20 @@ void tap_set_vars(const tap_t *t, const char *state, const char *stop_reason)
 	session = live && live != &t->node ? NULL : switch_core_session_locate(t->node.uuid);
 	if (session) {
 		switch_channel_t *channel = switch_core_session_get_channel(session);
+		char var[TAP_KEY_NAME_MAX + 32];
 
-		/* "" removes the variable. */
-		if (stop_reason) { set_var(channel, t, "stop_reason", *stop_reason ? stop_reason : NULL); }
-		if (state) { set_var(channel, t, "state", state); }
+		/* Only the network thread writes these, so read then write is safe. A newer tap of the name, even one that
+		 * has finished, keeps its state. */
+		(void)snprintf(var, sizeof(var), "audio_tap_%s_gen", t->node.name);
+		if (tap_gen_current(switch_channel_get_variable(channel, var), t->gen)) {
+			char gen[24];
+
+			(void)snprintf(gen, sizeof(gen), "%llu", (unsigned long long)t->gen);
+			switch_channel_set_variable(channel, var, gen);
+			/* "" removes the variable. */
+			if (stop_reason) { set_var(channel, t, "stop_reason", *stop_reason ? stop_reason : NULL); }
+			if (state) { set_var(channel, t, "state", state); }
+		}
 		switch_core_session_rwunlock(session);
 	}
 }
@@ -844,6 +854,7 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	(void)snprintf(t->node.uuid, sizeof(t->node.uuid), "%s", switch_core_session_get_uuid(session));
 	(void)snprintf(t->node.name, sizeof(t->node.name), "%s", t->opt.name);
 
+	t->gen = atomic_fetch_add(&tap_globals.next_gen, 1) + 1;
 	rc = tap_reg_add(&tap_globals.reg, &t->node, (size_t)conf->max_taps);
 	if (rc) {
 		(void)snprintf(err, errlen, rc == -1 ? "a tap of this name already runs on this call" : "max-taps reached");
@@ -1389,6 +1400,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 	dtmf_node = hold_node = unhold_node = conference_node = NULL;
 	tap_globals.pool = pool;
 	tap_globals.mute_epoch = tap_mono_us();
+	atomic_store(&tap_globals.next_gen, tap_globals.mute_epoch);
 	if (tap_reg_init(&tap_globals.reg) || pthread_mutex_init(&tap_globals.conf_mutex, NULL)) {
 		return SWITCH_STATUS_FALSE;
 	}

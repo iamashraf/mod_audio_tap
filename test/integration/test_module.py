@@ -1281,6 +1281,25 @@ def test_restart_same_name_keeps_state(fs, ev):
     clean(rx.stop())
 
 
+def test_restart_same_name_failed_start_keeps_state(fs, ev):
+    """An old tap that drains after a new tap of its name already failed must not overwrite the failed state."""
+    rx_bad, bad_url, opts = refuser(fs, "401", give_up_on_permanent_error=None)
+    rx = receiver("vars-late-old")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port), {"name": "x"}) == "+OK"
+    wait_for(lambda: status(fs, uuid, "x")["state"] == "connected", what="the tap connected")
+    assert fs.api(f"audio_tap {uuid} stop x") == "+OK"
+    assert start(fs, uuid, bad_url, {"name": "x", **opts}) == "+OK"
+    ev.wait("give_up", uuid)
+    ev.wait("stopped", uuid, count=2)
+    no_taps(fs, 5)
+    assert getvar(fs, uuid, "audio_tap_x_state") == "failed"
+    assert getvar(fs, uuid, "audio_tap_x_stop_reason") == "error"
+    hangup(fs, uuid)
+    clean(rx.stop())
+    rx_bad.stop()
+
+
 def test_drop_resume_no_loss(fs, ev):
     """A dropped connection with the default buffer: resumed, nothing missing after last_seq."""
     rx = receiver("drop", "--drop-after", "50")

@@ -146,6 +146,7 @@ typedef struct tap_s {
 	int give_up_permanent; /* a 401, a 403 or a bad server certificate gives up at the first attempt */
 	unsigned http_status;  /* of the handshake that just failed: set by the error callback, read by conn_end */
 	int vars_started;	   /* the connecting variable is written */
+	uint64_t gen;		   /* start number from tap_globals.next_gen, set before the tap is listed */
 	tap_window_t window;
 	uint64_t rnd;
 	uint64_t down_since_ms; /* 0: reachable. Else when the receiver was lost, or the tap began for one never reached.
@@ -183,6 +184,7 @@ typedef struct {
 	atomic_uint_fast64_t mutes_applied, unmutes_applied, frames_silenced, disconnects, give_ups;
 	atomic_int connected_taps;			 /* taps in TAP_ST_OPEN */
 	atomic_int_fast64_t last_started_us; /* keeps started_at unique */
+	atomic_uint_fast64_t next_gen;		 /* start numbers, seeded at load so a reload goes on above older ones */
 	uint64_t mute_epoch;				 /* set at load: older tap_mute_t on a channel are not ours */
 } tap_globals_t;
 

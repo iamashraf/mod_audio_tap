@@ -87,6 +87,10 @@ int tap_stable(uint64_t open_since_ms, uint64_t now_ms);
  * connection was open less than TAP_STABLE_MS, else lost_ms. */
 uint64_t tap_outage_start(uint64_t down_since_ms, uint64_t open_since_ms, uint64_t lost_ms);
 
+/* 1 when a tap with start number mine may write the channel variables. current is the number the last writer left
+ * (NULL: none, or not a number). A tap never writes over a newer one of its name, running or not. */
+int tap_gen_current(const char *current, uint64_t mine);
+
 typedef struct {
 	uint64_t start_ms;
 	unsigned count;
