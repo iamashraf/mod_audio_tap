@@ -13,14 +13,21 @@
  *    lws_cancel_service, which any thread may call. In tap_ws.c everything runs on it except: tap_ws_wake,
  *    tap_ws_poke, tap_ws_reload, tap_alloc, tap_discard, tap_state_name and tap_open_checked (caller's thread),
  *    tap_ws_start and tap_ws_stop (load and unload thread) and resolver_run (resolver threads).
+ *  - one event thread (mod_audio_tap.c, tap_evq.h): fires every audio_tap:: event. tap_fire, called from any thread
+ *    and never with a lock held, only copies the event into a bounded queue, so a blocked FreeSWITCH event queue
+ *    stops this thread, never the service thread. Started before tap_ws_start and stopped after tap_ws_stop,
+ *    because lws_context_destroy on the unload thread still fires stopped events.
  *  - TAP_RESOLVERS resolver threads (tap_ws.c): getaddrinfo for host names, so a slow lookup never holds up
  *    the service thread. A tap waits for its lookup at most connect-timeout-ms. A hung lookup keeps its thread
  *    until the resolver gives up, so with every thread hung, other names wait (and time out) too. They never touch a
  * tap: only their request, under the dns mutex while it is listed, and lws_cancel_service with no lock held. Lock
- * order: reg mutex, then t->mutex, then conf_mutex. No reg, tap or conf lock is held across a call into lws or
- * FreeSWITCH, logging or event firing. The media thread only copies under t->mutex. Lifetime: tap_reg.h. The tap is
- * heap memory: the session pool would end with the session, while the service thread may still be closing the
- * connection. */
+ * order: reg mutex, then t->mutex, then conf_mutex. Channel variables are written only on the service thread (or
+ * tap_ws_stop, once that thread has ended), in order, so they need no lock of their own. Their writes take FreeSWITCH's
+ * session locks (switch_core_session_locate and the channel's) with no module lock held. No reg, tap or conf lock is
+ * held across a call into lws or FreeSWITCH, logging or event firing. The queue mutex (tap_evq.h) is a leaf: nothing is
+ * called under it, and the event thread holds no module lock while it fires. The media thread only copies under
+ * t->mutex. Lifetime: tap_reg.h. The tap is heap memory: the session pool would end with the session, while the
+ * service thread may still be closing the connection. */
 #ifndef TAP_WS_H
 #define TAP_WS_H
 #include <switch.h>
@@ -81,7 +88,7 @@ typedef struct tap_s {
 	size_t frame_bytes;
 	char started_at[40];
 	char sip_call_id[TAP_TEXT_MAX], caller[TAP_TEXT_MAX], callee[TAP_TEXT_MAX];
-	int ping_interval_ms, ping_timeout_ms, connect_timeout_ms, reconnect_min_ms, reconnect_max_ms;
+	int ping_interval_ms, ping_timeout_ms, connect_timeout_ms, reconnect_min_ms, reconnect_max_ms, give_up_ms;
 	size_t max_message_bytes;
 	tap_mute_t *mute; /* the call's, in the session pool: only the media thread may follow it */
 
@@ -95,12 +102,14 @@ typedef struct tap_s {
 	tap_ev_t events[TAP_EVENTS_MAX];
 	size_t ev_head, ev_count;
 	int stop_requested;
-	char stop_reason[TAP_REASON_MAX];
-	switch_media_bug_t *bug; /* NULL once closed */
-	int bug_closed;			 /* CLOSE ran, or the bug was never added */
-	int refused;			 /* the bug could not be added: the start failed, so no stopped event */
-	int flush_bug;			 /* resumed: the media thread empties the bug before reading */
-	tap_state_t pub_state;	 /* copy of state for status */
+	char stop_reason[TAP_REASON_MAX]; /* hangup, api, server, shutdown, receiver_lost or error: variable and Reason
+										 header */
+	char stop_text[TAP_REASON_MAX];	  /* the reason an API stop gave: only the receiver and the event body see it */
+	switch_media_bug_t *bug;		  /* NULL once closed */
+	int bug_closed;					  /* CLOSE ran, or the bug was never added */
+	int refused;					  /* the bug could not be added: the start failed, so no stopped event */
+	int flush_bug;					  /* resumed: the media thread empties the bug before reading */
+	tap_state_t pub_state;			  /* copy of state for status */
 	int pub_connected_once;
 	char last_error[TAP_ERROR_MAX];
 	int64_t rtt_ms; /* -1 until a pong */
@@ -131,9 +140,17 @@ typedef struct tap_s {
 	int established_once, start_written, need_start, need_announce, need_mute_announce;
 	int ping_due, stop_sent, close_due;
 	int server_stopped, conn_released, stopped_fired, refused_logged, network_logged, binary_logged;
+	/* failed attempts and short connections in this outage; zero after one lasts TAP_STABLE_MS */
 	unsigned failures;
+	int gave_up;		   /* the tap gave up (budget or permanent error): finish reports failed, not stopped */
+	int give_up_permanent; /* a 401, a 403 or a bad server certificate gives up at the first attempt */
+	unsigned http_status;  /* of the handshake that just failed: set by the error callback, read by conn_end */
+	int vars_started;	   /* the connecting variable is written */
 	tap_window_t window;
 	uint64_t rnd;
+	uint64_t down_since_ms; /* 0: reachable. Else when the receiver was lost, or the tap began for one never reached.
+							 * An open connection clears it only after TAP_STABLE_MS open. */
+	uint64_t open_since_ms; /* when the current or last connection opened */
 	uint64_t next_connect_ms, deadline_ms, next_ping_ms, last_pong_ms, ping_sent_us, last_overrun_ms;
 	uint64_t overrun_reported;
 	uint64_t hard_deadline_ms; /* DRAINING: the connection is cut after this */
@@ -163,7 +180,7 @@ typedef struct {
 	atomic_uint_fast64_t dtmf_suppressed, ping_timeouts, drain_dropped;
 	atomic_uint_fast64_t format_errors; /* frames the media thread could not convert, dropped */
 	atomic_uint_fast64_t media_calls, media_us_total, media_us_max; /* time in the media bug callback */
-	atomic_uint_fast64_t mutes_applied, unmutes_applied, frames_silenced, disconnects;
+	atomic_uint_fast64_t mutes_applied, unmutes_applied, frames_silenced, disconnects, give_ups;
 	atomic_int connected_taps;			 /* taps in TAP_ST_OPEN */
 	atomic_int_fast64_t last_started_us; /* keeps started_at unique */
 	uint64_t mute_epoch;				 /* set at load: older tap_mute_t on a channel are not ours */
@@ -208,6 +225,10 @@ tap_t *tap_alloc(size_t ring_frames, int rate, int channels);
 void tap_discard(tap_t *t);
 const char *tap_state_name(const tap_t *t); /* under t->mutex */
 
-/* Fires audio_tap::<what> for t with json as the body. No locks may be held. */
-void tap_fire(const tap_t *t, const char *what, const char *json);
+/* Queues audio_tap::<what> for t with json as the body, for the event thread. Never blocks. No locks may be held.
+ * reason and state, if not NULL, are the Reason and State headers: the channel variable words (REFERENCE.md). */
+void tap_fire(const tap_t *t, const char *what, const char *json, const char *reason, const char *state);
+/* Sets the audio_tap_<name>_state and _stop_reason channel variables (either may be NULL; "" removes the
+ * reason), if the call still exists. Service thread only (or tap_ws_stop, once it has ended). No locks may be held. */
+void tap_set_vars(const tap_t *t, const char *state, const char *stop_reason);
 #endif

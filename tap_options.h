@@ -35,7 +35,9 @@ typedef struct {
 	tap_mix_t mix;
 	tap_sub_t subprotocol;
 	int subprotocol_set; /* 0: caller applies the config default */
-	char *metadata_json; /* object, "{}" by default; owned */
+	int give_up_ms;		 /* 1000..86400000; 0: caller applies the config default */
+	int give_up_on_permanent_error, give_up_on_permanent_error_set; /* the set flag 0: config default */
+	char *metadata_json;											/* object, "{}" by default; owned */
 	tap_header_t headers[TAP_HEADERS_MAX];
 	size_t header_count;
 	char bearer[TAP_BEARER_MAX + 1]; /* secret; empty if unset */

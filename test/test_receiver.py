@@ -588,6 +588,22 @@ def test_bad_bearer_gets_401_before_the_upgrade(receiver, headers):
     assert (summary["rejected_401"], summary["connections"]) == (1, [])
 
 
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_refuse_answers_every_upgrade_with_that_status(receiver, status):
+    r = receiver("--refuse", str(status))
+    for _ in range(2):
+        with pytest.raises(InvalidStatus) as refused:
+            client(r)
+        assert refused.value.response.status_code == status
+    summary = r.stop()
+    assert (summary["refused"], summary["rejected_401"], summary["connections"]) == (2, 0, [])
+
+
+def test_refuse_takes_only_a_status_the_tests_use(receiver):
+    with pytest.raises(AssertionError):
+        receiver("--refuse", "200")
+
+
 def test_good_bearer_from_a_file_is_accepted_and_never_printed(receiver, tmp_path):
     (tmp_path / "token").write_text(TOKEN + "\n")
     r = receiver("--token-file", str(tmp_path / "token"))

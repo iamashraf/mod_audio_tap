@@ -39,7 +39,9 @@ static void test_add_get(void)
 	tap_reg_put(&r, got[0]);
 
 	/* retired: invisible to lookups and the name check, still listed and counted */
+	assert(!tap_reg_is_retired(&r, a) && !tap_reg_is_retired(&r, c));
 	assert(tap_reg_retire(&r, a) == 1 && tap_reg_retire(&r, a) == 0);
+	assert(tap_reg_is_retired(&r, a) && !tap_reg_is_retired(&r, c));
 	assert(tap_reg_get(&r, "u1", "default") == NULL);
 	assert(tap_reg_add(&r, b, 3) == 0);
 	assert(tap_reg_count(&r) == 3);

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.2.0 (unreleased)
 
 ### Added
 
@@ -19,6 +19,10 @@
 - A test receiver, `test/receiver.py`.
 - A Prometheus exporter for `audio_tap stats`, `contrib/audio_tap_exporter.py` ([docs/REFERENCE.md](docs/REFERENCE.md#metrics)).
 - The `stats` fields `connected_taps`, `disconnects`, `mutes_applied`, `unmutes_applied` and `frames_silenced`, `muted` in `status`, and example alert rules ([docs/REFERENCE.md](docs/REFERENCE.md#what-to-alert-on)).
+- `give-up-ms`: a tap stops with reason `receiver_lost` when its receiver stays unreachable that long. It fires `audio_tap::give_up` first, and `stats` counts `give_ups`. The default is 60000 and the range 1000 to 86400000: a tap never retries forever. A connection ends the outage only after it stays open for 10 s, so a receiver that accepts and drops at once does not reset the budget. The start option `give_up_ms` overrides it for one tap.
+- `give-up-on-permanent-error` (default true, and the start option `give_up_on_permanent_error`): a 401 or 403 answer to the upgrade, or a server certificate that fails its checks, stops the tap at the first attempt with reason `error` and state `failed`, and fires `audio_tap::give_up`. A refused subprotocol, other statuses and network errors are retried. A tap never ends or changes the call.
+- `audio_tap::give_up` and `audio_tap::stopped` carry the headers `Reason` and `State`. `stop_reason` is always one of `hangup`, `api`, `server`, `shutdown`, `receiver_lost` or `error`. The text given to `audio_tap stop` still reaches the receiver and the body of `stopped`, but the variable and the header say `api` ([docs/REFERENCE.md](docs/REFERENCE.md#stop-reasons)).
+- The channel variables `audio_tap_<name>_state` and `audio_tap_<name>_stop_reason`, so the dialplan can see a tap fail ([docs/REFERENCE.md](docs/REFERENCE.md#channel-variables)).
 - `make check` runs the unit tests, lint and the integration test. Lint includes shellcheck.
 - `make asan` runs the integration test against an AddressSanitizer and UndefinedBehaviorSanitizer build.
 - `make verify` runs every gate in turn and stops at the first failure.
@@ -39,6 +43,7 @@
 - Call UUIDs over 36 characters were cut, so `pause` and `stop` by the real UUID failed and DTMF and hold events were missed. The limit is now FreeSWITCH's own, 256.
 - Part of a server message left by a lost connection was joined to the next connection's first message.
 - A dialplan start that could not copy its arguments started a tap to the default URL. It now does not start.
+- Events no longer stall the network thread when FreeSWITCH's event queue is full. One module thread fires them from a queue of at most 4096 events and 16 MiB of bodies. A full queue drops new events and counts them in `stats` as `event_queue_dropped`. `stopped` and `give_up` may go over those caps by up to 20000 entries in all ([limits](docs/LIMITS.md#network-and-connections)).
 - `server_message` events are capped across all taps (500 per second), and `stats` shows `network_thread_dead`.
 - `wss://` to an IPv6 address now connects. libwebsockets cut the host at its first colon, so the certificate check always failed. The module now checks the address itself and still refuses a certificate that does not name it.
 - Options text that failed to parse left copies of its token in freed memory. JSON is now checked strictly (RFC 8259) before cJSON sees it, so cJSON only parses text it accepts, and that tree is wiped. Control characters inside strings and lone surrogates are now refused.

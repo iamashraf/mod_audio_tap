@@ -145,7 +145,8 @@ stateDiagram-v2
 ```
 
 - **Buffering.** Each tap keeps `buffer-seconds` of 20 ms frames. When full, it drops the oldest frame, counts it, and flags the next frame sent as following a gap.
-- **Reconnect.** Delays double from `reconnect-min-ms` up to `reconnect-max-ms`, with jitter of up to half. TLS errors and refused handshakes (a 401, for example) always wait half to all of `reconnect-max-ms`. A tap retries until the call ends or it is stopped.
+- **Reconnect.** Delays double from `reconnect-min-ms` up to `reconnect-max-ms`, with jitter of up to half. TLS errors and refused handshakes (a 401, for example) always wait half to all of `reconnect-max-ms`. A tap never retries forever: after `give-up-ms` (default 60 s) without a receiver it stops with reason `receiver_lost` and fires `audio_tap::give_up`. A 401, a 403 or a bad server certificate stops it at the first attempt (reason `error`), unless you set `give-up-on-permanent-error` to false. The call is never touched.
+- **Channel variables.** The module sets `audio_tap_<name>_state` and `audio_tap_<name>_stop_reason` on the call, so the dialplan can see `connected`, `reconnecting`, `failed` or `stopped` while the call is up. After a hangup they keep their last value ([reference](docs/REFERENCE.md#channel-variables)).
 - **Resume.** After a reconnect, `start` carries `resumed:true` and `last_seq`. Frames written to the lost connection are not sent again.
 - **Pings.** The module pings every `ping-interval-s` and reconnects when no pong comes within `ping-timeout-s`.
 - **Stop.** The tap sends up to 1 s of queued audio within 2 s, then a `stop` message, then closes with 1000. Audio left over counts as dropped. A hangup stops the tap with reason `hangup`; a failing tap never ends the call.

@@ -34,6 +34,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len)
 		assert(o.metadata_json && o.metadata_json[0] == '{' && o.header_count <= TAP_HEADERS_MAX);
 		assert(o.rate == 8000 || o.rate == 16000 || o.rate == 24000 || o.rate == 48000);
 		assert(o.name[0] && strlen(o.name) <= TAP_NAME_MAX);
+		assert(!o.give_up_ms || (o.give_up_ms >= 1000 && o.give_up_ms <= 86400000));
+		assert(o.give_up_on_permanent_error == !!o.give_up_on_permanent_error);
 		for (i = 0; i < o.header_count; i++) {
 			assert(o.headers[i].name[0] && !strpbrk(o.headers[i].name, "\r\n:"));
 			assert(!strpbrk(o.headers[i].value, "\r\n"));

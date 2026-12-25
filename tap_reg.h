@@ -68,6 +68,8 @@ size_t tap_reg_get_all(tap_reg_t *r, tap_node_t **out, size_t max);
 void tap_reg_put(tap_reg_t *r, tap_node_t *n);
 /* Hides the tap from lookups. 1 the first time. */
 int tap_reg_retire(tap_reg_t *r, tap_node_t *n);
+/* 1 if n was retired. */
+int tap_reg_is_retired(tap_reg_t *r, const tap_node_t *n);
 /* Gives up a hold. The node may be freed as soon as this returns. */
 void tap_reg_release(tap_node_t *n, unsigned hold);
 /* Queues n for the service thread. 1 if it was not queued yet: the caller then signals the service

@@ -7,6 +7,7 @@ plays a 1000 Hz tone (agent, right). Every receiver run must end with zero proto
 """
 import base64
 import collections
+import contextlib
 import importlib.util
 import json
 import math
@@ -35,8 +36,10 @@ PKI = IT / "pki"
 CONF = IT / "conf" / "autoload_configs" / "audio_tap.conf.xml"
 OUT = IT / "out"
 CALL_SECONDS = float(os.environ.get("IT_CALL_SECONDS", "30"))
+# Most tests expect a 401 or a bad certificate to be retried, so they turn the give-up off. The tests of that
+# default (test_permanent_error) remove the key.
 BASE = {"ssl-cacert-file": str(PKI / "ca.crt"), "ping-interval-s": "1", "ping-timeout-s": "3",
-        "reconnect-min-ms": "100", "reconnect-max-ms": "1000"}
+        "reconnect-min-ms": "100", "reconnect-max-ms": "1000", "give-up-on-permanent-error": "false"}
 TOKEN = "it-token-7f3a9c0e5b"
 CRED = "it-user:pa ss:7f3a9c"  # also set in mk/module.mk as IT_CRED, for test_cred_from_environment
 CRED_FORMS = (CRED, CRED.split(":", 1)[1], base64.b64encode(CRED.encode()).decode())
@@ -110,7 +113,7 @@ def wss(port, path="/tap"):
     return f"wss://localhost:{port}{path}"
 
 
-def configure(fs, **params):
+def write_conf(**params):
     values = dict(BASE)
     for key, value in params.items():
         key = key.replace("_", "-")
@@ -121,6 +124,10 @@ def configure(fs, **params):
     lines = "\n".join(f'    <param name="{k}" value="{v}"/>' for k, v in values.items())
     CONF.write_text(f'<configuration name="audio_tap.conf" description="Audio Tap">\n  <settings>\n{lines}\n'
                     f"  </settings>\n</configuration>\n")
+
+
+def configure(fs, **params):
+    write_conf(**params)
     assert fs.api("reloadxml").startswith("+OK")
     return fs.api("audio_tap reload")
 
@@ -869,6 +876,411 @@ def test_reconnect_and_resume(fs, ev):
     assert conn["gap_flags"] >= 1 and conn["stop"]["reason"] == "hangup"
 
 
+def getvar(fs, uuid, name):
+    return fs.api(f"uuid_getvar {uuid} {name}")
+
+
+def words(event):
+    """The Reason and State headers of an event, and None for one that has none."""
+    return event.get("Reason"), event.get("State")
+
+
+@contextlib.contextmanager
+def watch_vars(fs, ev, uuid, name="default"):
+    """Reads the tap's two channel variables the moment each of its events arrives. Yields {event name: (state,
+    stop_reason)}. A variable written after its event would show up here as the old value."""
+    seen = {}
+
+    def hook(event):
+        if event.get("Unique-ID") == uuid and event.get("Tap-Name") == name:
+            seen[event["Event-Subclass"].split("::")[1]] = (getvar(fs, uuid, f"audio_tap_{name}_state"),
+                                                           getvar(fs, uuid, f"audio_tap_{name}_stop_reason"))
+
+    ev.hook = hook
+    try:
+        yield seen
+    finally:
+        ev.hook = None
+
+
+def test_give_up_never_reached(fs, ev):
+    """give-up-ms 2000 and nothing listening: give_up, then stopped with receiver_lost, and the dialplan sees failed."""
+    assert configure(fs, give_up_ms=2000) == "+OK"
+    gave_up = stats(fs)["give_ups"]
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, wss(free_port())) == "+OK"
+    assert getvar(fs, uuid, "audio_tap_default_state") == "connecting"
+    give_up = ev.wait("give_up", uuid)[0]
+    body = json.loads(give_up["_body"])
+    assert body["attempts"] >= 1 and body["down_ms"] >= 2000 and body["reason"]
+    stopped = ev.wait("stopped", uuid)[0]
+    assert json.loads(stopped["_body"])["reason"] == "receiver_lost"
+    assert words(give_up) == words(stopped) == ("receiver_lost", "failed")
+    assert time.monotonic() - began < 5
+    assert getvar(fs, uuid, "audio_tap_default_state") == "failed"
+    assert getvar(fs, uuid, "audio_tap_default_stop_reason") == "receiver_lost"
+    no_taps(fs, 5)
+    assert stats(fs)["give_ups"] == gave_up + 1
+    assert exists(fs, uuid)
+
+
+def test_give_up_after_connection_lost(fs, ev):
+    """The budget counts from the loss of a connection that stayed open 10 s: a receiver killed and never back."""
+    assert configure(fs, give_up_ms=2000) == "+OK"
+    rx = receiver("give-up-lost")
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    time.sleep(11)  # longer than the budget and than 10 s: a connected tap must not give up, and the outage is over
+    assert not ev.matching("give_up", uuid)
+    rx.kill()
+    ev.wait("disconnect", uuid)
+    lost = time.monotonic()
+    assert getvar(fs, uuid, "audio_tap_default_state") == "reconnecting"
+    give_up = ev.wait("give_up", uuid)[0]
+    body = json.loads(give_up["_body"])
+    assert body["down_ms"] >= 2000 and body["attempts"] >= 1
+    stopped = ev.wait("stopped", uuid)[0]
+    assert json.loads(stopped["_body"])["reason"] == "receiver_lost"
+    assert words(give_up) == words(stopped) == ("receiver_lost", "failed")
+    assert time.monotonic() - lost < 6
+    assert getvar(fs, uuid, "audio_tap_default_state") == "failed"
+    assert getvar(fs, uuid, "audio_tap_default_stop_reason") == "receiver_lost"
+    no_taps(fs, 5)
+    assert exists(fs, uuid)
+
+
+def test_give_up_receiver_that_drops_at_once(fs, ev):
+    """A receiver that accepts each connection and drops it at once does not reset the budget: the tap gives up
+    give-up-ms after the outage began, not after the last open connection."""
+    rx = receiver("give-up-flap", "--drop-after", "0", "--fault-connections", "0")
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, wss(rx.port), {"give_up_ms": 3000}) == "+OK"
+    give_up = ev.wait("give_up", uuid, timeout=10)[0]
+    assert time.monotonic() - began < 3 + 1 + 1  # the budget, one backoff (reconnect-max-ms 1000), slack
+    body = json.loads(give_up["_body"])
+    assert body["down_ms"] >= 3000 and body["attempts"] >= 2
+    assert words(give_up) == ("receiver_lost", "failed")
+    assert len(ev.matching("disconnect", uuid)) >= 2  # it did connect, again and again
+    assert exists(fs, uuid)
+    no_taps(fs, 5)
+    rx.stop()
+
+
+def test_give_up_default_is_60_seconds(fs, ev):
+    """No give-up-ms anywhere: a tap to a dead port retries for 60 s, then gives up. The call stays up."""
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, wss(free_port())) == "+OK"
+    time.sleep(4)
+    assert status(fs, uuid)["state"] in ("connecting", "reconnecting")
+    assert not ev.matching("give_up", uuid)
+    give_up = ev.wait("give_up", uuid, timeout=75)[0]
+    assert 59 <= time.monotonic() - began < 70
+    body = json.loads(give_up["_body"])
+    assert body["down_ms"] >= 60000 and body["attempts"] > 10
+    assert words(give_up) == ("receiver_lost", "failed")
+    assert exists(fs, uuid)
+    no_taps(fs, 5)
+
+
+@pytest.mark.parametrize("value", ["0", "999", "86400001", "-1000", "abc"])
+def test_give_up_ms_out_of_range_refused(fs, value):
+    """0 is not "never": the config refuses it and every other value outside 1000..86400000, and names only the
+    parameter."""
+    reply = configure(fs, give_up_ms=value)
+    assert reply.startswith("-ERR") and "give-up-ms" in reply, reply
+    assert not re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", reply), reply
+
+
+def test_give_up_ms_zero_refused_at_load(fs, ev):
+    """The same check runs when the module loads: it does not load, and the log names the parameter."""
+    assert fs.api("unload mod_audio_tap").startswith("+OK")
+    try:
+        CONF.write_text(CONF.read_text().replace("</settings>", '<param name="give-up-ms" value="0"/></settings>'))
+        assert fs.api("reloadxml").startswith("+OK")
+        assert "-ERR" in fs.api("load mod_audio_tap")
+        assert fs.api("module_exists mod_audio_tap") == "false"
+        wait_for(lambda: "mod_audio_tap not loaded: invalid give-up-ms" in ev.log_text(), what="the load error")
+    finally:
+        write_conf()
+        assert fs.api("reloadxml").startswith("+OK")
+        assert fs.api("load mod_audio_tap").startswith("+OK")
+
+
+def test_give_up_ms_option_overrides_config(fs, ev):
+    """The start options (the argument, or audio_tap_options when there is none) beat the config, both ways."""
+    assert configure(fs, give_up_ms=600000) == "+OK"
+    dead = wss(free_port())
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, dead, {"give_up_ms": 2000}) == "+OK"
+    body = json.loads(ev.wait("give_up", uuid)[0]["_body"])
+    assert body["down_ms"] >= 2000 and time.monotonic() - began < 6
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_options {json.dumps({'give_up_ms': 2000})}").startswith("+OK")
+    assert fs.api(f"audio_tap {uuid} start {dead}") == "+OK"
+    ev.wait("give_up", uuid)
+    assert exists(fs, uuid)
+    # the argument wins over the variable
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_options {json.dumps({'give_up_ms': 2000})}").startswith("+OK")
+    assert start(fs, uuid, dead, {"give_up_ms": 600000}) == "+OK"
+    # and a long option beats a short config
+    assert configure(fs, give_up_ms=1000) == "+OK"
+    other = call(fs)
+    assert start(fs, other, dead, {"give_up_ms": 600000}) == "+OK"
+    time.sleep(4)
+    assert not ev.matching("give_up", uuid) and not ev.matching("give_up", other)
+    assert status(fs, other)["state"] in ("connecting", "reconnecting")
+    hangup(fs, uuid)
+    hangup(fs, other)
+    # out of range, or the wrong type: refused whole, naming the field and not the value
+    uuid = call(fs)
+    for bad in (0, 999, 86400001, 1000.5, "60000", True, None):
+        reply = start(fs, uuid, dead, {"give_up_ms": bad})
+        assert reply.startswith("-ERR") and "give_up_ms" in reply, (bad, reply)
+        assert "60000" not in reply and "86400001" not in reply
+    assert status(fs, uuid) == "-ERR no such tap"
+
+
+def test_give_up_on_permanent_error_option_refused(fs):
+    uuid = call(fs)
+    for bad in (0, 1, "true", None):
+        reply = start(fs, uuid, wss(free_port()), {"give_up_on_permanent_error": bad})
+        assert reply.startswith("-ERR") and "give_up_on_permanent_error" in reply, (bad, reply)
+    assert configure(fs, give_up_on_permanent_error="maybe").startswith("-ERR")
+
+
+PERMANENT = ["401", "403", "wrong-ca", "wrong-host"]
+NOT_PERMANENT = ["404", "503", "no-subprotocol", "dead-port", "client-cert-required"]
+# what each failure says, in the last error that give_up and connect_failed carry
+SAYS = {"401": "unauthorized", "403": "not 101", "wrong-ca": "cert", "wrong-host": "tls=hostname"}
+
+
+def refuser(fs, kind, **conf):
+    """Applies the config and starts a receiver that fails the way kind says: (receiver, url, start options)."""
+    assert configure(fs, **conf, **({"ssl_cacert_file": PKI / "wrong-ca.crt"} if kind == "wrong-ca" else {})) == "+OK"
+    opts = None
+    if kind == "401":
+        (OUT / "token").write_text(TOKEN)
+        rx = receiver("refuse-401", "--token-file", str(OUT / "token"))
+        opts = {"auth": {"bearer": "wrong-" + TOKEN}}
+    elif kind in ("403", "404", "503"):
+        rx = receiver(f"refuse-{kind}", "--refuse", kind)
+    elif kind == "wrong-ca":
+        rx = receiver("refuse-wrong-ca")
+    elif kind == "wrong-host":
+        rx = Proc([sys.executable, "-B", str(RECEIVER), "--port", "0", "--out", str(OUT / "refuse-wrong-host"),
+                   "--cert", str(PKI / "wrong-host.crt"), "--key", str(PKI / "wrong-host.key")])
+    elif kind == "no-subprotocol":
+        rx = odd("noproto")
+    elif kind == "client-cert-required":
+        rx = receiver("refuse-mtls", "--client-ca", str(PKI / "ca.crt"))
+    else:
+        return None, wss(free_port()), None
+    return rx, wss(rx.port), opts
+
+
+def nothing_secret(ev, fs, uuid):
+    """No bearer in an event, a variable or the status, and no URL userinfo."""
+    for secret in (TOKEN, "wrong-" + TOKEN):
+        assert secret not in ev.log_text()
+        assert all(secret not in json.dumps(e) for e in ev.events if e.get("Event-Name") != "API")
+    for name in ("state", "stop_reason"):
+        assert TOKEN not in getvar(fs, uuid, f"audio_tap_default_{name}")
+
+
+@pytest.mark.parametrize("kind", PERMANENT)
+def test_permanent_error_gives_up_at_once(fs, ev, kind):
+    """A 401, a 403 or a bad server certificate cannot be cured by retrying: with the default (true) the tap gives
+    up at the first attempt, stop_reason error, state failed. The call is not touched."""
+    rx, url, opts = refuser(fs, kind, give_up_on_permanent_error=None)
+    gave_up = stats(fs)["give_ups"]
+    uuid = call(fs)
+    with watch_vars(fs, ev, uuid) as seen:
+        assert start(fs, uuid, url, opts) == "+OK"
+        give_up = ev.wait("give_up", uuid, timeout=2)[0]
+        stopped = ev.wait("stopped", uuid, timeout=2)[0]
+        wait_for(lambda: len(seen) == 2, what="both events read")
+    body = json.loads(give_up["_body"])
+    assert body["attempts"] == 1 and SAYS[kind] in body["reason"], body
+    assert json.loads(stopped["_body"])["reason"] == "error"
+    assert words(give_up) == words(stopped) == ("error", "failed")
+    assert seen == {"give_up": ("failed", "error"), "stopped": ("failed", "error")}
+    assert getvar(fs, uuid, "audio_tap_default_state") == "failed"
+    assert getvar(fs, uuid, "audio_tap_default_stop_reason") == "error"
+    assert stats(fs)["give_ups"] == gave_up + 1
+    assert exists(fs, uuid)
+    no_taps(fs, 5)
+    time.sleep(1.5)
+    assert len(ev.matching("give_up", uuid)) == 1 and not ev.matching("connect", uuid)
+    nothing_secret(ev, fs, uuid)
+    summary = rx.stop()
+    assert all(c["start"] is None for c in summary["connections"])
+    if kind in ("401", "403"):
+        assert summary["rejected_401"] + summary["refused"] == 1  # one attempt, not a second
+    assert exists(fs, uuid)
+
+
+@pytest.mark.parametrize("kind", PERMANENT)
+def test_permanent_error_retries_when_off(fs, ev, kind):
+    """With give-up-on-permanent-error false the same failures follow the slow backoff."""
+    rx, url, opts = refuser(fs, kind, give_up_on_permanent_error="false")
+    uuid = call(fs)
+    assert start(fs, uuid, url, opts) == "+OK"
+    failed = ev.wait("connect_failed", uuid, count=3, timeout=20)
+    assert SAYS[kind] in json.loads(failed[0]["_body"])["reason"]
+    assert not ev.matching("give_up", uuid)
+    assert status(fs, uuid)["state"] in ("connecting", "reconnecting")
+    assert getvar(fs, uuid, "audio_tap_default_state") != "failed"
+    hangup(fs, uuid)
+    stopped = ev.wait("stopped", uuid)[0]
+    assert words(stopped) == ("hangup", "stopped")
+    rx.stop()
+
+
+def test_permanent_error_off_follows_the_budget(fs, ev):
+    """Off, a 401 still ends with the give-up-ms budget, as a receiver that stays unreachable does."""
+    rx, url, opts = refuser(fs, "401", give_up_on_permanent_error="false", give_up_ms=3000)
+    uuid = call(fs)
+    began = time.monotonic()
+    assert start(fs, uuid, url, opts) == "+OK"
+    give_up = ev.wait("give_up", uuid)[0]
+    body = json.loads(give_up["_body"])
+    assert body["attempts"] >= 2 and body["down_ms"] >= 3000 and "unauthorized" in body["reason"]
+    assert words(give_up) == ("receiver_lost", "failed")
+    assert time.monotonic() - began < 8
+    assert exists(fs, uuid)
+    rx.stop()
+
+
+@pytest.mark.parametrize("kind", NOT_PERMANENT)
+def test_other_errors_are_not_permanent(fs, ev, kind):
+    """A 404 or 5xx, a refused subprotocol, a dead port, a peer that wants a client certificate: retried, as before."""
+    rx, url, opts = refuser(fs, kind, give_up_on_permanent_error=None)
+    uuid = call(fs)
+    assert start(fs, uuid, url, opts) == "+OK"
+    ev.wait("connect_failed", uuid, count=3, timeout=20)
+    assert not ev.matching("give_up", uuid)
+    assert status(fs, uuid)["state"] in ("connecting", "reconnecting")
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    if rx:
+        rx.stop()
+
+
+def test_permanent_error_option_overrides_config(fs, ev):
+    """The option beats the config both ways, and audio_tap_options carries it when start has no JSON."""
+    rx, url, _ = refuser(fs, "403", give_up_on_permanent_error=None)
+    uuid = call(fs)
+    assert start(fs, uuid, url, {"give_up_on_permanent_error": False}) == "+OK"
+    ev.wait("connect_failed", uuid, count=3, timeout=20)
+    assert not ev.matching("give_up", uuid)
+    hangup(fs, uuid)
+    assert configure(fs, give_up_on_permanent_error="false") == "+OK"
+    uuid = call(fs)
+    assert fs.api(f"uuid_setvar {uuid} audio_tap_options {json.dumps({'give_up_on_permanent_error': True})}").startswith("+OK")
+    assert fs.api(f"audio_tap {uuid} start {url}") == "+OK"
+    assert words(ev.wait("give_up", uuid, timeout=2)[0]) == ("error", "failed")
+    assert exists(fs, uuid)
+    rx.stop()
+
+
+def test_variables_are_set_before_the_events(fs, ev):
+    """The dialplan reads the right state the moment an event arrives. An API stop keeps its own words for the
+    receiver and the event body, while the variable and the Reason header say api."""
+    rx = receiver("order-1")
+    port = rx.port
+    uuid = call(fs)
+    with watch_vars(fs, ev, uuid) as seen:
+        assert start(fs, uuid, wss(port)) == "+OK"
+        ev.wait("connect", uuid)
+        rx.kill()
+        ev.wait("disconnect", uuid)
+        rx2 = receiver("order-2", "--expect-restart", port=port)
+        ev.wait("reconnect", uuid)
+        assert fs.api(f"audio_tap {uuid} stop default caller-asked") == "+OK"
+        stopped = ev.wait("stopped", uuid)[0]
+        wait_for(lambda: "stopped" in seen, what="stopped read")
+    # connect_failed also comes while the receiver is down: its variable is the same as disconnect's
+    assert seen.pop("connect_failed", ("reconnecting", "_undef_")) == ("reconnecting", "_undef_")
+    assert seen == {"connect": ("connected", "_undef_"), "disconnect": ("reconnecting", "_undef_"),
+                    "reconnect": ("connected", "_undef_"), "stopped": ("stopped", "api")}
+    assert words(stopped) == ("api", "stopped")
+    assert json.loads(stopped["_body"])["reason"] == "caller-asked"
+    conn = clean(rx2.stop())[0]
+    assert conn["stop"]["reason"] == "caller-asked"
+    assert exists(fs, uuid)
+
+
+@pytest.mark.parametrize("how", ["hangup", "api", "server"])
+def test_stop_reasons(fs, ev, how):
+    """The reasons that are not about a lost receiver: variable, Reason header and event body agree."""
+    rx = receiver(f"reason-{how}", *(["--stop-after", "5"] if how == "server" else []))
+    uuid = call(fs)
+    assert start(fs, uuid, wss(rx.port)) == "+OK"
+    ev.wait("connect", uuid)
+    if how == "hangup":
+        hangup(fs, uuid)
+    elif how == "api":
+        assert fs.api(f"audio_tap {uuid} stop") == "+OK"
+    stopped = ev.wait("stopped", uuid)[0]
+    assert words(stopped) == (how, "stopped")
+    assert json.loads(stopped["_body"])["reason"] == how
+    if how != "hangup":  # the channel is gone
+        assert getvar(fs, uuid, "audio_tap_default_stop_reason") == how
+        assert getvar(fs, uuid, "audio_tap_default_state") == "stopped"
+        assert exists(fs, uuid)
+    rx.stop()
+
+
+def test_channel_variables(fs, ev):
+    """The dialplan sees the tap's state: connected, reconnecting after a receiver loss, connected again, stopped."""
+    rx = receiver("vars-1")
+    port = rx.port
+    uuid = call(fs)
+    assert start(fs, uuid, wss(port), {"name": "main"}) == "+OK"
+    # The service thread writes connecting a moment after +OK, and the receiver can answer before this read.
+    assert getvar(fs, uuid, "audio_tap_main_state") in ("_undef_", "connecting", "connected")
+    ev.wait("connect", uuid)
+    assert getvar(fs, uuid, "audio_tap_main_state") == "connected"
+    rx.kill()
+    ev.wait("disconnect", uuid)
+    assert getvar(fs, uuid, "audio_tap_main_state") == "reconnecting"
+    rx2 = receiver("vars-2", "--expect-restart", port=port)
+    ev.wait("reconnect", uuid)
+    assert getvar(fs, uuid, "audio_tap_main_state") == "connected"
+    assert getvar(fs, uuid, "audio_tap_main_stop_reason") == "_undef_"
+    assert fs.api(f"audio_tap {uuid} stop main") == "+OK"
+    ev.wait("stopped", uuid)
+    assert getvar(fs, uuid, "audio_tap_main_state") == "stopped"
+    assert getvar(fs, uuid, "audio_tap_main_stop_reason") == "api"
+    assert getvar(fs, uuid, "audio_tap_default_state") == "_undef_"
+    clean(rx2.stop())
+
+
+def test_restart_same_name_keeps_state(fs, ev):
+    """A stopped tap that finishes late must not overwrite the variables of a new tap of the same name."""
+    rx = receiver("vars-restart")
+    uuid = call(fs)
+    for _ in range(5):
+        assert start(fs, uuid, wss(rx.port), {"name": "x"}) == "+OK"
+        wait_for(lambda: status(fs, uuid, "x")["state"] == "connected", what="the tap connected")
+        assert fs.api(f"audio_tap {uuid} stop x") == "+OK"
+        assert start(fs, uuid, wss(rx.port), {"name": "x"}) == "+OK"
+        wait_for(lambda: status(fs, uuid, "x")["state"] == "connected", what="the new tap connected")
+        wait_for(lambda: stats(fs)["active_taps"] == 1, what="the old tap freed")
+        assert getvar(fs, uuid, "audio_tap_x_state") == "connected"
+        assert getvar(fs, uuid, "audio_tap_x_stop_reason") == "_undef_"
+        assert fs.api(f"audio_tap {uuid} stop x") == "+OK"
+        wait_for(lambda: stats(fs)["active_taps"] == 0, what="all taps freed")
+    hangup(fs, uuid)
+    clean(rx.stop())
+
+
 def test_drop_resume_no_loss(fs, ev):
     """A dropped connection with the default buffer: resumed, nothing missing after last_seq."""
     rx = receiver("drop", "--drop-after", "50")
@@ -1538,12 +1950,16 @@ def test_max_taps(fs):
     assert "max-taps" in start(fs, uuid, wss(1), {"name": "c"})
 
 
-def test_refused_starts(fs):
+def test_refused_starts(fs, ev):
     """Bad input is refused whole, with a reason, and starts nothing."""
     uuid = call(fs)
     before = stats(fs)["taps_started"]
     assert "allow-insecure" in start(fs, uuid, "ws://localhost:1/x")
-    assert start(fs, uuid, "wss://user:pw@localhost:1/x").startswith("-ERR")
+    reply = start(fs, uuid, "wss://user:pw@localhost:1/x")
+    assert reply.startswith("-ERR") and "pw" not in reply and "user" not in reply, reply
+    assert getvar(fs, uuid, "audio_tap_default_state") == "_undef_"
+    assert "user:pw" not in ev.log_text()
+    assert all("pw" not in json.dumps(e) for e in ev.events if e.get("Event-Name") != "API" and e.get("Unique-ID") == uuid)
     assert start(fs, uuid, wss(1), {"bogus": 1}).startswith("-ERR")
     assert start(fs, uuid, wss(1), {"headers": {"Host": "x"}}).startswith("-ERR")
     assert fs.api(f"audio_tap {uuid} start {wss(1)} {{not json").startswith("-ERR")
@@ -1839,6 +2255,8 @@ def test_unload_with_active_taps(fs, ev):
     assert fs.api("unload -f mod_audio_tap").startswith("+OK")
     assert fs.api("module_exists mod_audio_tap") == "false"
     assert exists(fs, uuid)
+    assert words(ev.wait("stopped", uuid)[0]) == ("shutdown", "stopped")
+    assert getvar(fs, uuid, "audio_tap_default_stop_reason") == "shutdown"
     assert fs.api("load mod_audio_tap").startswith("+OK")
     assert start(fs, uuid, wss(rx.port), {"name": "again"}) == "+OK"
     time.sleep(1)
@@ -2044,6 +2462,9 @@ def test_bug_add_fails(fs, ev):
     finally:
         flag.unlink(missing_ok=True)
     assert reply == "-ERR cannot attach the media bug", reply
+    # Written by the service thread, shortly after the -ERR.
+    wait_for(lambda: getvar(fs, uuid, "audio_tap_default_state") == "failed", 2, what="the failed state")
+    assert getvar(fs, uuid, "audio_tap_default_stop_reason") == "error"
     wait_for(lambda: stats(fs)["active_taps"] == 0, what="the refused tap freed")
     time.sleep(1)
     assert [n for n in ("connect", "connect_failed", "disconnect", "stopped") if ev.matching(n, uuid)] == []
@@ -2052,6 +2473,29 @@ def test_bug_add_fails(fs, ev):
     hangup(fs, uuid)
     ev.wait("stopped", uuid)
     assert len(clean(rx.stop())) == 1
+
+
+def test_blocked_events_do_not_stall_audio(fs, ev):
+    """FreeSWITCH is slow to take events (event_slow.c holds a connect event 3 s, as a full event queue would):
+    the tap keeps sending frames meanwhile, and the event arrives late."""
+    rx = receiver("event-stall")
+    uuid = call(fs)
+    flag = OUT / "slow-connect-event"
+    try:
+        flag.touch()
+        began = time.monotonic()
+        assert start(fs, uuid, wss(rx.port)) == "+OK"
+        wait_for(lambda: status(fs, uuid)["frames_sent"] > 0, 2, what="frames sent while the event is held")
+        sent = status(fs, uuid)["frames_sent"]
+        time.sleep(0.5)
+        assert status(fs, uuid)["frames_sent"] > sent and not ev.matching("connect", uuid)
+        ev.wait("connect", uuid)
+        assert time.monotonic() - began >= 2.5
+    finally:
+        flag.unlink(missing_ok=True)
+    hangup(fs, uuid)
+    ev.wait("stopped", uuid)
+    rx.stop()
 
 
 PACED, BURST, AFTER = 10, 60, 10  # test_queued_frames_reach_tap, in 20 ms frames

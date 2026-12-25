@@ -51,6 +51,7 @@ static void test_defaults(void)
 		assert(parse(empty[i]) == 0);
 		assert(!strcmp(o.name, "default") && o.rate == 16000 && o.mix == TAP_MIX_STEREO);
 		assert(o.subprotocol == TAP_SUB_V1 && !o.subprotocol_set && !strcmp(o.metadata_json, "{}"));
+		assert(!o.give_up_ms && !o.give_up_on_permanent_error_set);
 		assert(o.header_count == 0 && !o.bearer[0] && !err[0]);
 	}
 }
@@ -72,6 +73,13 @@ static void test_fields(void)
 	tap_options_free(NULL);
 
 	assert(parse("{\"mix\":\"stereo\",\"subprotocol\":\"audio-tap.v1\",\"rate\":16000}") == 0 && o.subprotocol_set);
+	assert(parse("{\"give_up_ms\":1000}") == 0 && o.give_up_ms == 1000 && !o.give_up_on_permanent_error_set);
+	assert(parse("{\"give_up_ms\":86400000}") == 0 && o.give_up_ms == 86400000);
+	assert(parse("{\"give_up_ms\":60000.0}") == 0 && o.give_up_ms == 60000);
+	assert(parse("{\"give_up_on_permanent_error\":false}") == 0 && o.give_up_on_permanent_error_set &&
+		   !o.give_up_on_permanent_error && !o.give_up_ms);
+	assert(parse("{\"give_up_on_permanent_error\":true,\"give_up_ms\":5000}") == 0 && o.give_up_on_permanent_error &&
+		   o.give_up_ms == 5000);
 	assert(parse("{\"mix\":\"mono-agent\",\"rate\":24000}") == 0 && o.mix == TAP_MIX_MONO_AGENT && o.rate == 24000);
 	assert(parse("{\"mix\":\"mixed\",\"rate\":48000,\"auth\":{}}") == 0 && o.mix == TAP_MIX_MIXED && o.rate == 48000);
 }
@@ -100,6 +108,22 @@ static void test_rejects(void)
 	bad("{\"mix\":\"mono\"}");
 	bad("{\"mix\":null}");
 	bad("{\"subprotocol\":\"audio-tap.v2\"}");
+	/* never an unbounded retry: 0 and out-of-range values are refused, with no value echoed */
+	bad("{\"give_up_ms\":0}");
+	bad("{\"give_up_ms\":999}");
+	bad("{\"give_up_ms\":86400001}");
+	bad("{\"give_up_ms\":-1000}");
+	bad("{\"give_up_ms\":1000.5}");
+	bad("{\"give_up_ms\":1e999}");
+	bad("{\"give_up_ms\":4294968296}"); /* 1000 if truncated to 32 bits */
+	bad("{\"give_up_ms\":\"60000\"}");
+	bad("{\"give_up_ms\":true}");
+	bad("{\"give_up_ms\":null}");
+	bad("{\"give_up_ms\":5000,\"give_up_ms\":6000}");
+	bad("{\"give_up_on_permanent_error\":1}");
+	bad("{\"give_up_on_permanent_error\":\"true\"}");
+	bad("{\"give_up_on_permanent_error\":null}");
+	bad("{\"give_up_on_permanent_error\":[]}");
 	bad("{\"metadata\":[]}");
 	bad("{\"metadata\":\"{}\"}");
 	/* numbers that would be re-sent changed */
@@ -224,6 +248,10 @@ static void test_errors_hide_values(void)
 	/* a token typed as a key must not be echoed either */
 	assert(parse("{\"SECRET\":1}") == -1 && !strstr(err, "SECRET"));
 	assert(parse("{\"auth\":{\"SECRET\":1}}") == -1 && !strstr(err, "SECRET"));
+	/* a refused number names the field, not the value */
+	assert(parse("{\"give_up_ms\":7777777777}") == -1 && strstr(err, "give_up_ms") && !strstr(err, "7777777777"));
+	assert(parse("{\"give_up_on_permanent_error\":\"SECRET\"}") == -1 && strstr(err, "give_up_on_permanent_error") &&
+		   !strstr(err, "SECRET"));
 	/* tiny or absent error buffers */
 	assert(tap_options_parse("{", &o, err, 4) == -1 && strlen(err) == 3);
 	assert(tap_options_parse("{", &o, NULL, 0) == -1);

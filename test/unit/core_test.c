@@ -32,7 +32,8 @@ static void test_conf_defaults(void)
 	assert(c.default_url[0] == '\0' && c.default_subprotocol == TAP_SUB_V1 && !c.allow_insecure);
 	assert(c.connect_timeout_ms == 3000 && c.ping_interval_s == 15 && c.ping_timeout_s == 30);
 	assert(c.buffer_seconds == 5 && c.reconnect_min_ms == 250 && c.reconnect_max_ms == 4000);
-	assert(c.max_taps == 200 && c.max_message_bytes == 65536);
+	assert(c.give_up_ms == 60000 && c.max_taps == 200 && c.max_message_bytes == 65536);
+	assert(c.give_up_on_permanent_error == 1);
 	assert(!c.tls_ca_file[0] && !c.tls_client_cert[0] && !c.auth_bearer[0] && !c.cred[0]);
 }
 
@@ -55,7 +56,14 @@ static void test_conf_values(void)
 	SET(raw, reconnect_min_ms, "100");
 	SET(raw, reconnect_max_ms, "100");
 	SET(raw, max_taps, "10000");
-	assert(parse(&raw, &c) == 0);
+	SET(raw, give_up_ms, "86400000");
+	assert(parse(&raw, &c) == 0 && c.give_up_ms == 86400000);
+	SET(raw, give_up_ms, "1000");
+	assert(parse(&raw, &c) == 0 && c.give_up_ms == 1000);
+	SET(raw, give_up_on_permanent_error, "false");
+	assert(parse(&raw, &c) == 0 && c.give_up_on_permanent_error == 0);
+	SET(raw, give_up_on_permanent_error, "on");
+	assert(parse(&raw, &c) == 0 && c.give_up_on_permanent_error == 1);
 	assert(!strcmp(c.default_url, "wss://rx.example:9443/tap") && c.default_subprotocol == TAP_SUB_DRACHTIO);
 	assert(c.allow_insecure && !strcmp(c.tls_client_key, "/etc/c.key") && !strcmp(c.auth_bearer, "s3cr3t-token"));
 	assert(c.ping_interval_s == 5 && c.ping_timeout_s == 6 && c.reconnect_max_ms == 100 && c.max_taps == 10000);
@@ -118,6 +126,13 @@ static const struct {
 	ROW(ping_interval_s, "30"), /* not below the default timeout */
 	ROW(buffer_seconds, "61"),
 	ROW(reconnect_min_ms, "5000"), /* above the default max */
+	ROW(give_up_ms, "0"),		   /* never retrying forever */
+	ROW(give_up_ms, "999"),
+	ROW(give_up_ms, "1"),
+	ROW(give_up_ms, "86400001"),
+	ROW(give_up_ms, "-1000"),
+	ROW(give_up_on_permanent_error, "maybe"),
+	ROW(give_up_on_permanent_error, "2"),
 	ROW(max_taps, "10001"),
 	ROW(max_message_bytes, "100"),
 	ROW(max_taps, "999999999999999"), /* fills the buffer: may have been cut */
@@ -184,6 +199,54 @@ static void test_fail_class(void)
 	assert(tap_fail_class(NULL) == TAP_FAIL_NETWORK);
 }
 
+/* The strings are the ones libwebsockets passes to LWS_CALLBACK_CLIENT_CONNECTION_ERROR (lws v4.5.8, client-ws.c,
+ * openssl-client.c, tls-client.c). */
+static void test_fail_permanent(void)
+{
+	/* a 401 has its own text */
+	assert(tap_fail_permanent("HS: ws upgrade unauthorized", 401));
+	assert(tap_fail_permanent("HS: ws upgrade unauthorized", 0));
+	/* every other refusal shares one text: the status tells them apart */
+	assert(tap_fail_permanent("HS: ws upgrade response not 101", 403));
+	assert(tap_fail_permanent("HS: ws upgrade response not 101", 401));
+	assert(!tap_fail_permanent("HS: ws upgrade response not 101", 404));
+	assert(!tap_fail_permanent("HS: ws upgrade response not 101", 503));
+	assert(!tap_fail_permanent("HS: ws upgrade response not 101", 200));
+	assert(!tap_fail_permanent("HS: ws upgrade response not 101", 0));
+	/* no other handshake text is permanent, whatever the status */
+	assert(!tap_fail_permanent("HS: Rejected by filter cb", 403));
+	assert(!tap_fail_permanent("HS: PROTOCOL malformed", 101));
+	assert(!tap_fail_permanent("HS: Cannot match protocol", 101));
+	assert(!tap_fail_permanent("HS: Accept hash wrong", 101));
+	assert(!tap_fail_permanent("HS: Redirect code but no Location", 301));
+	/* the certificate checks */
+	assert(
+		tap_fail_permanent("server's cert didn't look good, tls=hostname X509_V_ERR = 64: error:00000040:lib(0)\n", 0));
+	assert(tap_fail_permanent("server's cert didn't look good, tls=invalidca X509_V_ERR = 19", 0));
+	assert(tap_fail_permanent("tls: self-signed certificate in certificate chain", 0));
+	assert(tap_fail_permanent("tls: unable to get local issuer certificate", 0));
+	assert(tap_fail_permanent("tls: certificate has expired", 0));
+	assert(tap_fail_permanent("tls: IP address mismatch", 0));
+	assert(tap_fail_permanent("tls: error:0A000086:SSL routines::certificate verify failed", 0));
+	/* other TLS failures: no shared cipher, a peer that rejects our certificate, a cut handshake */
+	assert(!tap_fail_permanent("tls: error:0A000410:SSL routines::ssl/tls alert handshake failure", 0));
+	assert(!tap_fail_permanent("tls: error:0A00010B:SSL routines::wrong version number", 0));
+	assert(!tap_fail_permanent("tls: error:0A000418:SSL routines::tlsv1 alert unknown ca", 0));
+	assert(!tap_fail_permanent("tls: error:0A000126:SSL routines::unexpected eof while reading", 0));
+	assert(!tap_fail_permanent("tls:", 0));
+	assert(!tap_fail_permanent("connect SYSCALL 104", 0));
+	/* network, DNS, timeouts and closes */
+	assert(!tap_fail_permanent("connect failed", 0));
+	assert(!tap_fail_permanent("dns timeout", 0));
+	assert(!tap_fail_permanent("connect timeout", 0));
+	assert(!tap_fail_permanent("closed before established", 0));
+	assert(!tap_fail_permanent("Closed before conn", 0));
+	assert(!tap_fail_permanent("receiver closed with 1008", 0));
+	assert(!tap_fail_permanent("server did not select subprotocol audio-tap.v1", 0));
+	assert(!tap_fail_permanent("", 0));
+	assert(!tap_fail_permanent(NULL, 401));
+}
+
 static void test_backoff(void)
 {
 	unsigned f;
@@ -199,6 +262,32 @@ static void test_backoff(void)
 	/* refused: max at once */
 	assert(tap_backoff_ms(1, TAP_FAIL_REFUSED, 250, 4000, 0) == 2000);
 	assert(tap_backoff_ms(0, TAP_FAIL_NETWORK, 250, 4000, 0) == 125);
+}
+
+static void test_give_up(void)
+{
+	/* Nothing down: no. Else the budget counts from down_since. */
+	assert(!tap_give_up(0, 999999, 2000));
+	assert(!tap_give_up(5000, 6999, 2000));
+	assert(tap_give_up(5000, 7000, 2000));
+	assert(tap_give_up(5000, 90000, 2000));
+	assert(!tap_give_up(5000, 4000, 2000)); /* a clock that went back */
+}
+
+static void test_outage_start(void)
+{
+	/* An open connection counts as stable from TAP_STABLE_MS on. */
+	assert(!tap_stable(1000, 1000 + TAP_STABLE_MS - 1));
+	assert(tap_stable(1000, 1000 + TAP_STABLE_MS));
+	assert(!tap_stable(1000, 500)); /* a clock that went back */
+	/* Short flaps keep the outage start. */
+	assert(tap_outage_start(5000, 6000, 6001) == 5000);
+	assert(tap_outage_start(5000, 6000, 6000 + TAP_STABLE_MS - 1) == 5000);
+	/* A connection open for TAP_STABLE_MS or more starts a new outage at the loss time. */
+	assert(tap_outage_start(5000, 6000, 6000 + TAP_STABLE_MS) == 6000 + TAP_STABLE_MS);
+	assert(tap_outage_start(5000, 6000, 90000) == 90000);
+	/* The step already cleared the outage: the loss time starts it. */
+	assert(tap_outage_start(0, 6000, 6001) == 6001);
 }
 
 static void test_window(void)
@@ -477,6 +566,9 @@ int main(void)
 	test_conf_cred();
 	test_fail_class();
 	test_backoff();
+	test_fail_permanent();
+	test_give_up();
+	test_outage_start();
 	test_window();
 	test_rand();
 	test_rfc3339();

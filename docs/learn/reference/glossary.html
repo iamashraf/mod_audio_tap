@@ -49,7 +49,7 @@
 <tr><td>Wipe</td><td>Zero memory that held a secret before freeing it, with <code>explicit_bzero</code>.</td></tr>
 <tr><td>Drain</td><td>After a stop: send queued events and at most 1 s of audio, within 2 s, then the <code>stop</code> message.</td></tr>
 <tr><td><code>finish</code></td><td>The service thread's end of a tap: state <code>DONE</code>, fire <code>audio_tap::stopped</code> (not for a refused start), give up the connection hold.</td></tr>
-<tr><td>Stop reason</td><td>The word in <code>audio_tap::stopped</code>: <code>api</code> (or your own), <code>server</code>, <code>hangup</code>, <code>shutdown</code>, <code>error</code>, or <code>stopped</code> if none was set. A later stop or hangup keeps an earlier reason. A receiver <code>stop</code> replaces it.</td></tr>
+<tr><td>Stop reason</td><td>The word in <code>audio_tap::stopped</code>: one of <code>hangup</code>, <code>api</code>, <code>server</code>, <code>shutdown</code>, <code>receiver_lost</code> (give-up-ms ran out) or <code>error</code> (a permanent refusal at the first attempt). The text given to <code>audio_tap stop</code> goes only to the receiver and the event body. A later stop or hangup keeps an earlier reason. A receiver <code>stop</code> replaces it.</td></tr>
 <tr><td>Prune</td><td>The bug callback returns <code>SWITCH_FALSE</code>, so FreeSWITCH removes the bug. Happens once <code>finished</code> is set.</td></tr>
 <tr><td>Vhost</td><td>The libwebsockets setup that holds the TLS files. A reload makes a new one for new connections.</td></tr>
 <tr><td>Dead network thread</td><td>The service thread failed. No tap sends or ends until the module is unloaded and loaded again. New starts and reloads answer <code>-ERR</code> at once.</td></tr>

@@ -54,6 +54,13 @@
     <!-- Reconnect backoff, with jitter. TLS and refused handshakes wait half to all of the maximum. -->
     <!-- <param name="reconnect-min-ms" value="250"/> -->
     <!-- <param name="reconnect-max-ms" value="4000"/> -->
+    <!-- Stop a tap (reason receiver_lost) once its receiver has been unreachable this long. 1000 to 86400000.
+         A tap never retries forever. The start option give_up_ms overrides it for one tap. -->
+    <!-- <param name="give-up-ms" value="60000"/> -->
+    <!-- Stop a tap at its first failed attempt (reason error) when a retry cannot help: a 401 or 403 answer, or a
+         server certificate that fails its checks. false retries them as any other error, within give-up-ms.
+         The start option give_up_on_permanent_error overrides it for one tap. -->
+    <!-- <param name="give-up-on-permanent-error" value="true"/> -->
     <!-- New taps are refused above this many. 200 is the most measured in real time (docs/LIMITS.md).
          To raise it, up to 10000, run make load on your own hardware first. -->
     <!-- <param name="max-taps" value="200"/> -->

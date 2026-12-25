@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 .DEFAULT_GOAL := mod_audio_tap.so
 
-MODULE_PURE := core capture reg
+MODULE_PURE := core capture reg evq
 CORE_TESTS += $(MODULE_PURE)
 CORE_SRC += $(MODULE_PURE:%=tap_%.c)
 CORE_RUN += CORE_TESTS="$(CORE_TESTS)" CORE_SRC="$(CORE_SRC)"
 
-# The registry under real threads: ThreadSanitizer for races, AddressSanitizer for use after free.
+# The registry and the event queue under real threads: ThreadSanitizer for races, AddressSanitizer for use after free.
 unit: unit-threads
 
 unit-threads: core-image
@@ -17,6 +17,10 @@ unit-threads-in:
 	TSAN_OPTIONS=halt_on_error=1 build/reg_tsan
 	clang $(CORE_CFLAGS) $(CORE_SAN) test/unit/reg_tsan.c tap_reg.c -lpthread -o build/reg_asan
 	ASAN_OPTIONS=detect_leaks=1 build/reg_asan
+	clang $(CORE_CFLAGS) -fsanitize=thread test/unit/evq_tsan.c tap_evq.c -lpthread -o build/evq_tsan
+	TSAN_OPTIONS=halt_on_error=1 build/evq_tsan
+	clang $(CORE_CFLAGS) $(CORE_SAN) test/unit/evq_tsan.c tap_evq.c -lpthread -o build/evq_asan
+	ASAN_OPTIONS=detect_leaks=1 build/evq_asan
 
 .PHONY: unit-threads unit-threads-in
 
@@ -90,11 +94,20 @@ bug-add-fail: image
 		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
 		cc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/bug_add_fail.so /src/bug_add_fail.c -ldl'
 
+# Test only: holds an audio_tap::connect event for 3 s while a flag file exists, as a blocked event queue would.
+EVENT_SLOW := $(CURDIR)/build/it/event_slow.so
+
+event-slow: image
+	mkdir -p build/it
+	$(PODMAN) run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+		-v $(CURDIR)/test/integration:/src:ro -v $(CURDIR)/build/it:/out $(BASE_IMAGE) sh -c '\
+		cc -shared -fPIC -O2 -Wall -Wextra -Werror -o /out/event_slow.so /src/event_slow.c -ldl $$(pkg-config --cflags freeswitch)'
+
 integration valgrind: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -e LD_PRELOAD=/lws_fail.so
 integration: IT_PRELOAD = -v $(LWS_FAIL):/lws_fail.so:ro -v $(BUG_ADD_FAIL):/bug_add_fail.so:ro \
-	-e LD_PRELOAD=/lws_fail.so:/bug_add_fail.so
+	-v $(EVENT_SLOW):/event_slow.so:ro -e LD_PRELOAD=/lws_fail.so:/bug_add_fail.so:/event_slow.so
 integration: IT_PROBE_MOUNT = -v $(MUTE_PROBE):/usr/local/freeswitch/mod/mod_muteprobe.so:ro
-integration: image it-setup lws-fail mute-probe bug-add-fail
+integration: image it-setup lws-fail mute-probe bug-add-fail event-slow
 	$(IT_FS_RUN)
 	mkdir -p build/it
 	$(PODMAN) run --rm --network container:$(IT_FS) --pid container:$(IT_FS) --user 10001:10001 --cap-drop ALL \
@@ -104,7 +117,7 @@ integration: image it-setup lws-fail mute-probe bug-add-fail
 		python -B -m pytest -p no:cacheprovider -q -rs $(PYTEST_IT) $(IT_TESTS); \
 	rc=$$?; $(PODMAN) logs $(IT_FS) > build/it/freeswitch.log 2>&1; $(PODMAN) rm -f $(IT_FS) >/dev/null; exit $$rc
 
-.PHONY: it-image it-setup lws-fail mute-probe codec-slow bug-add-fail integration
+.PHONY: it-image it-setup lws-fail mute-probe codec-slow bug-add-fail event-slow integration
 
 # The thread pairs behind the helgrind reports, driven at the same moment many times (test_stress.py).
 stress: codec-slow

@@ -82,13 +82,14 @@ class Listener(threading.Thread):
         self.conn = Connection(password)
         self.conn.sock.sendall(b"event plain API CUSTOM audio_tap::connect audio_tap::connect_failed "
                                b"audio_tap::disconnect audio_tap::reconnect audio_tap::overrun "
-                               b"audio_tap::server_message audio_tap::stopped\n\n")
+                               b"audio_tap::server_message audio_tap::give_up audio_tap::stopped\n\n")
         self.conn.read()
         self.conn.sock.sendall(b"log 7\n\n")
         self.conn.read()
         self.events = []
         self.logs = []
         self.cond = threading.Condition()
+        self.hook = None  # called on this thread, with each event, as it arrives
         self.start()
 
     def run(self):
@@ -97,12 +98,15 @@ class Listener(threading.Thread):
             while True:
                 headers, body = self.conn.read()
                 kind = headers.get("Content-Type")
+                event = parse_event(body) if kind == "text/event-plain" else None
                 with self.cond:
-                    if kind == "text/event-plain":
-                        self.events.append(parse_event(body))
+                    if event:
+                        self.events.append(event)
                     elif kind == "log/data":
                         self.logs.append(body)
                     self.cond.notify_all()
+                if event and self.hook:
+                    self.hook(event)
         except (OSError, ConnectionError):
             pass
 

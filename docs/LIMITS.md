@@ -1,6 +1,6 @@
 # Known limits
 
-The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit was found. Code means it was read in the source. Test means a unit or integration test covers it.
+The known limits of mod_audio_tap 0.2.0. The Evidence column says how each limit was found. Code means it was read in the source. Test means a unit or integration test covers it.
 
 ## Capacity
 
@@ -26,9 +26,10 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 | `connect-timeout-ms` applies to the DNS lookup, then again to the connect. An attempt to a host name can take about twice it. A tap whose lookup takes longer fails with `dns timeout` and retries with backoff. | Raise `connect-timeout-ms` for slow resolvers. Allow twice it when sizing waits. | Code, Test |
 | `unload` waits for a lookup that is in progress, because the lookup runs this module's code. | Up to the resolver's timeout. | Code, Test |
 | For `wss://` to an IPv6 address, libwebsockets sends `[` as the TLS server name (SNI). It cuts the host at its first colon. The module still checks the certificate against the address. | A receiver that picks its certificate by SNI sees no usable name, as for any IP address. | Code, Test |
+| A tap gives up after `give-up-ms` (default 60 s) without a receiver. No setting retries forever. | A receiver outage longer than that ends the tap with reason `receiver_lost`. The call goes on without it: start again on `audio_tap::give_up`. | Code, Test |
 | At most 20 connection attempts per minute per tap. | A receiver that accepts and drops at once does not get a flood of attempts. | Code |
 | One network thread (libwebsockets built with `LWS_MAX_SMP=1`) serves every tap: connect, TLS, send and receive. | A slow step on it delays all taps. It cannot use a second core. The [capacity](#capacity) table shows its load: 40 to 46% of one core at 200 taps, 58 to 61% at 500. | Code, Test: `make load` |
-| Events fire on the service thread. | If FreeSWITCH blocks while firing an event, every tap stalls. | Code |
+| One module thread fires every event, from a queue of at most 4096 events and 16 MiB of event bodies. | If FreeSWITCH's own event queue blocks, events reach listeners late, then the module's queue fills and new events are dropped and counted in `event_queue_dropped`. Audio and the network thread are not held up. `stopped` and `give_up` may exceed those caps by up to 20000 entries in all, two for each of the 10000 taps `max-taps` allows. Beyond that they are dropped and counted too. `Event-Date-Timestamp` is the time the event thread fires the event, so under a backlog it lags the moment the module raised it. An unload fires what is queued first, so it waits as long as FreeSWITCH stays blocked. | Code, Test: queue unit tests (the extra cap too), and a test that holds one event for 3 s while frames keep flowing. The full queue is not tested with FreeSWITCH. |
 
 ## Audio
 
@@ -45,7 +46,7 @@ The known limits of mod_audio_tap 0.1.0. The Evidence column says how each limit
 
 | Limit | Impact or workaround | Evidence |
 |---|---|---|
-| At most 20 `server_message` events per tap per second, and 500 per second across all taps. | The rest count in `server_events_dropped`. The caps count events, not bytes: 500 events at `max-message-bytes` 65536 (default) are about 32 MB/s, at 1 MiB about 500 MB/s. Lower it if event subscribers are slow. | Code, Test |
+| At most 20 `server_message` events per tap per second, and 500 per second across all taps. | The rest count in `server_events_dropped`. The caps count events, not bytes: 500 events at `max-message-bytes` 65536 (default) are about 32 MB/s, at 1 MiB about 500 MB/s. Events waiting to be fired are capped separately, at 16 MiB of bodies ([event queue](#network-and-connections)): that is 256 messages of 65536 bytes, or 16 of 1 MiB. Over that, new events are dropped and counted in `event_queue_dropped`. Lower `max-message-bytes` if event subscribers are slow. | Code, Test |
 | DTMF and hold events reach at most 16 taps on one call. | Taps beyond that get none. | Code |
 | At most 64 events wait per tap. When 64 wait, a new DTMF, hold or unhold is dropped. A pause, resume, mute or unmute always gets in. | A dropped hold is not reported, nor is its unhold. A dropped unhold leaves the receiver showing the call as held until a later unhold arrives. | Code, Test |
 | A pause, resume, mute or unmute that finds 64 waiting drops the oldest DTMF. With none, it drops the two oldest hold or unhold events. With fewer than two, the two oldest mute or unmute events. Else the oldest pause or resume. | The receiver can miss a whole hold or mute, or see a `resume` without its `pause`. | Code, Test |

@@ -174,6 +174,18 @@ static const char *parse_field(const cJSON *item, tap_options_t *o)
 			return "invalid subprotocol";
 		}
 		o->subprotocol_set = 1;
+	} else if (!strcmp(key, "give_up_ms")) {
+		double ms = cJSON_IsNumber(item) ? item->valuedouble : 0;
+
+		/* Whole milliseconds, never 0: a tap does not retry forever. */
+		if (ms < 1000 || ms > 86400000 || ms != (int)ms) {
+			return "give_up_ms must be a whole number from 1000 to 86400000";
+		}
+		o->give_up_ms = (int)ms;
+	} else if (!strcmp(key, "give_up_on_permanent_error")) {
+		if (!cJSON_IsBool(item)) { return "give_up_on_permanent_error must be true or false"; }
+		o->give_up_on_permanent_error = cJSON_IsTrue(item);
+		o->give_up_on_permanent_error_set = 1;
 	} else if (!strcmp(key, "metadata")) {
 		if (!cJSON_IsObject(item) || !metadata_survives(item)) {
 			return "metadata must be an object with unique keys and numbers below 2^53";

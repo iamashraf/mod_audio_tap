@@ -197,14 +197,19 @@ static void set_error(tap_t *t, const char *why)
 }
 
 /* Fires an event whose body is a JSON object of want members. Out of memory, no event: never part of a body. */
-static void fire_obj(const tap_t *t, const char *what, cJSON *obj, int want)
+static void fire_obj_as(const tap_t *t, const char *what, cJSON *obj, int want, const char *reason, const char *state)
 {
 	char *json = tap_json_print(obj, want);
 
 	if (json) {
-		tap_fire(t, what, json);
+		tap_fire(t, what, json, reason, state);
 		free(json);
 	}
+}
+
+static void fire_obj(const tap_t *t, const char *what, cJSON *obj, int want)
+{
+	fire_obj_as(t, what, obj, want, NULL, NULL);
 }
 
 static cJSON *obj_reason(const char *reason)
@@ -489,7 +494,7 @@ static void reload_service(void)
 
 static void finish(tap_t *t)
 {
-	char reason[TAP_REASON_MAX];
+	char reason[TAP_REASON_MAX], text[TAP_REASON_MAX];
 	size_t left;
 	int refused;
 
@@ -500,21 +505,31 @@ static void finish(tap_t *t)
 	tap_reg_retire(&tap_globals.reg, &t->node);
 	pthread_mutex_lock(&t->mutex);
 	left = tap_buffer_count(t->ring);
-	(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "stopped");
+	/* Only an unload reaches here with no reason set. */
+	(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "shutdown");
+	(void)snprintf(text, sizeof(text), "%s", t->stop_text[0] ? t->stop_text : reason);
 	refused = t->refused;
 	pthread_mutex_unlock(&t->mutex);
 	TAP_COUNT(t, drain_dropped, left);
+	/* Refused: no stopped event, but the dialplan must see the failure. */
+	if (refused && !t->stopped_fired) {
+		t->stopped_fired = 1;
+		tap_set_vars(t, "failed", "error");
+	}
 	if (!t->stopped_fired && !refused) {
 		t->stopped_fired = 1;
-		cJSON *o = obj_reason(reason);
+		/* Before the event: a listener that reads the variable on stopped must see it. A give up wrote failed. */
+		if (!t->gave_up) { tap_set_vars(t, "stopped", reason); }
+		cJSON *o = obj_reason(text);
 
 		if (o) {
 			cJSON_AddNumberToObject(o, "frames_sent", (double)atomic_load(&t->frames_sent));
 			cJSON_AddNumberToObject(o, "frames_dropped", (double)frames_dropped(t));
 		}
-		fire_obj(t, "stopped", o, 3);
+		/* The body and the log keep the API's own words. The variable and the headers use the fixed list. */
+		fire_obj_as(t, "stopped", o, 3, reason, t->gave_up ? "failed" : "stopped");
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_INFO, "audio_tap %s stopped: %s\n",
-						  t->node.name, reason);
+						  t->node.name, text);
 	}
 	if (!t->conn_released) {
 		t->conn_released = 1;
@@ -530,6 +545,43 @@ static int stop_requested(tap_t *t)
 	stop = t->stop_requested;
 	pthread_mutex_unlock(&t->mutex);
 	return stop || (atomic_load(&t->node.released) & TAP_HOLD_BUG);
+}
+
+/* Service thread: the tap ends, with stop_reason receiver_lost (unreachable for give-up-ms) or error (a permanent
+ * refusal, at the first attempt). The reason in the event is the last error. Only between attempts: conn_end after
+ * one ends, or the backoff wait. Never with an attempt in flight, so no connection is live here. */
+static void give_up(tap_t *t, const char *stop_reason)
+{
+	char last[TAP_ERROR_MAX];
+	int first;
+
+	pthread_mutex_lock(&t->mutex);
+	first = !t->stop_requested;
+	if (first) {
+		t->stop_requested = 1;
+		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "%s", stop_reason);
+	}
+	(void)snprintf(last, sizeof(last), "%s", t->last_error);
+	pthread_mutex_unlock(&t->mutex);
+	if (first) {
+		uint64_t down = now_ms() - t->down_since_ms;
+		const char *why = last[0] ? last : "no connection";
+		cJSON *o = obj_reason(why);
+
+		t->gave_up = 1;
+		atomic_fetch_add(&tap_globals.give_ups, 1);
+		/* Before the event: a listener that reads the variable on give_up must see it. */
+		tap_set_vars(t, "failed", stop_reason);
+		if (o) {
+			cJSON_AddNumberToObject(o, "attempts", t->failures);
+			cJSON_AddNumberToObject(o, "down_ms", (double)down);
+		}
+		fire_obj_as(t, "give_up", o, 3, stop_reason, "failed");
+		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
+						  "audio_tap %s gives up on %s after %llu ms: %s\n", t->node.name, t->url_redacted,
+						  (unsigned long long)down, why);
+	}
+	finish(t);
 }
 
 /* The tap is listed before its bug is added: until the add is done, it must not reach the receiver. */
@@ -784,11 +836,13 @@ static void begin_drain(tap_t *t, uint64_t now)
 static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 {
 	tap_fail_t cls = tap_fail_class(why);
+	unsigned status = t->http_status; /* of this attempt only */
 	int was_open =
 		t->established_once && (t->state == TAP_ST_OPEN || t->state == TAP_ST_DRAINING || t->state == TAP_ST_CLOSING);
 	char reason[TAP_ERROR_MAX];
 	uint32_t delay;
 
+	t->http_status = 0;
 	if (!t->conn_live) { return; }
 	t->conn_live = 0;
 	if (wsi) { lws_set_opaque_user_data(wsi, NULL); }
@@ -815,8 +869,11 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 		return;
 	}
 	set_error(t, reason);
+	if (was_open && tap_stable(t->open_since_ms, now_ms())) { t->failures = 0; }
 	t->failures++;
 	if (was_open) {
+		t->down_since_ms = tap_outage_start(t->down_since_ms, t->open_since_ms, now_ms());
+		tap_set_vars(t, "reconnecting", NULL);
 		atomic_fetch_add(&tap_globals.disconnects, 1);
 		fire_obj(t, "disconnect", obj_reason(reason), 1);
 		switch_log_printf(SWITCH_CHANNEL_UUID_LOG(t->node.uuid), SWITCH_LOG_WARNING,
@@ -832,6 +889,14 @@ static void conn_end(tap_t *t, struct lws *wsi, const char *why)
 				t->network_logged = 1;
 			}
 		}
+	}
+	if (!was_open && !t->filter_error[0] && t->give_up_permanent && tap_fail_permanent(why, status)) {
+		give_up(t, "error");
+		return;
+	}
+	if (tap_give_up(t->down_since_ms, now_ms(), t->give_up_ms)) {
+		give_up(t, "receiver_lost");
+		return;
 	}
 	delay = tap_backoff_ms(t->failures, cls, (uint32_t)t->reconnect_min_ms, (uint32_t)t->reconnect_max_ms,
 						   tap_rand(&t->rnd));
@@ -861,12 +926,19 @@ static void established(tap_t *t, struct lws *wsi)
 	size_t i, kept = 0;
 	cJSON *o;
 
+	/* A tap that gave up reports no connection: drop this one, with no connect event. */
+	if (t->gave_up) {
+		t->wsi = wsi;
+		kill_conn(t);
+		return;
+	}
 	t->wsi = wsi;
 	t->established_once = 1;
 	t->rx.len = 0; /* part of a message from the last connection */
 	t->rx.refused = 0;
 	t->naddr = t->addr_next = 0; /* a reconnect looks the name up again */
-	t->failures = 0;
+	/* down_since_ms stays until the connection is stable (step) */
+	t->open_since_ms = now;
 	t->network_logged = t->refused_logged = 0;
 	t->last_pong_ms = now;
 	t->next_ping_ms = now + (uint64_t)t->ping_interval_ms;
@@ -896,6 +968,7 @@ static void established(tap_t *t, struct lws *wsi)
 	t->need_start = 1;
 	t->need_announce = announce && t->opt.subprotocol == TAP_SUB_V1;
 	t->need_mute_announce = announce_mute && t->opt.subprotocol == TAP_SUB_V1;
+	tap_set_vars(t, "connected", NULL);
 	o = cJSON_CreateObject();
 	if (o) {
 		cJSON_AddStringToObject(o, "url", t->url_redacted);
@@ -1109,7 +1182,11 @@ static int on_writeable(tap_t *t)
 		char reason[TAP_REASON_MAX];
 
 		pthread_mutex_lock(&t->mutex);
-		(void)snprintf(reason, sizeof(reason), "%s", t->stop_reason[0] ? t->stop_reason : "api");
+		/* The receiver gets the API's own words, if it gave any. */
+		(void)snprintf(reason, sizeof(reason), "%s",
+					   t->stop_text[0]	   ? t->stop_text
+					   : t->stop_reason[0] ? t->stop_reason
+										   : "api");
 		pthread_mutex_unlock(&t->mutex);
 		t->stop_sent = 1;
 		t->close_due = 1;
@@ -1161,7 +1238,7 @@ static void on_server_text(tap_t *t, const char *msg, size_t len)
 		/* Server messages are passed on, never acted on, and capped per tap and in total. */
 		if (tap_rate_allow(&t->msg_rate, now_ms(), TAP_SERVER_EVENTS_PER_S) &&
 			tap_rate_allow(&ws.msg_rate, now_ms(), TAP_SERVER_EVENTS_TOTAL_PER_S)) {
-			tap_fire(t, "server_message", msg);
+			tap_fire(t, "server_message", msg, NULL, NULL);
 		} else {
 			TAP_COUNT(t, server_events_dropped, 1);
 		}
@@ -1249,6 +1326,9 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *
 	case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
 		char why[TAP_ERROR_MAX];
 
+		/* The handshake's status is still readable here: lws closes the connection after this call. 0 before any
+		 * response. */
+		t->http_status = wsi ? lws_http_client_http_response(wsi) : 0;
 		/* in is the error text, len its length (lib/core-net/close.c lws_inform_client_conn_fail) */
 		(void)snprintf(why, sizeof(why), "%.*s", in ? (int)(len < sizeof(why) ? len : sizeof(why) - 1) : 0,
 					   in ? (const char *)in : "");
@@ -1270,12 +1350,24 @@ static void step(tap_t *t, uint64_t now)
 	int stop = stop_requested(t), more;
 	uint64_t dropped;
 
+	if (!stop && t->state == TAP_ST_BACKOFF && tap_give_up(t->down_since_ms, now, t->give_up_ms)) {
+		give_up(t, "receiver_lost");
+		return;
+	}
 	switch (t->state) {
 	case TAP_ST_NEW:
 	case TAP_ST_BACKOFF:
 		if (stop) {
 			finish(t);
 		} else if (t->state == TAP_ST_NEW ? bug_added(t) : now >= t->next_connect_ms) {
+			if (t->state == TAP_ST_NEW) {
+				t->down_since_ms = now;
+				/* Here, not in start_tap: every variable write is on this thread, so they stay in order. */
+				if (!t->vars_started) {
+					t->vars_started = 1;
+					tap_set_vars(t, "connecting", "");
+				}
+			}
 			connect_now(t, now);
 		}
 		break;
@@ -1300,6 +1392,7 @@ static void step(tap_t *t, uint64_t now)
 			begin_drain(t, now);
 			break;
 		}
+		if (t->down_since_ms && tap_stable(t->open_since_ms, now)) { t->down_since_ms = 0; }
 		if (now - t->last_pong_ms > (uint64_t)t->ping_timeout_ms) {
 			if (!t->filter_error[0]) {
 				(void)snprintf(t->filter_error, sizeof(t->filter_error), "ping timeout");

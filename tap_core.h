@@ -18,6 +18,8 @@
 
 #define TAP_FRAME_MS 20
 #define TAP_CONNECTS_PER_MIN 20
+/* A connection that stays open this long ends the outage: a receiver that accepts and drops at once does not. */
+#define TAP_STABLE_MS 10000
 /* max-taps bounds the service thread's array of tap pointers. */
 #define TAP_MAX_TAPS_LIMIT 10000
 #define TAP_PATH_MAX 1024
@@ -33,6 +35,7 @@ typedef struct {
 	char auth_bearer_file[TAP_PATH_MAX + 2], cred_file[TAP_PATH_MAX + 2]; /* read into the two above */
 	char connect_timeout_ms[TAP_NUM_MAX], ping_interval_s[TAP_NUM_MAX], ping_timeout_s[TAP_NUM_MAX];
 	char buffer_seconds[TAP_NUM_MAX], reconnect_min_ms[TAP_NUM_MAX], reconnect_max_ms[TAP_NUM_MAX];
+	char give_up_ms[TAP_NUM_MAX], give_up_on_permanent_error[TAP_NUM_MAX];
 	char max_taps[TAP_NUM_MAX], max_message_bytes[TAP_NUM_MAX];
 } tap_conf_raw_t;
 
@@ -45,7 +48,8 @@ typedef struct {
 	char auth_bearer[TAP_BEARER_MAX + 1]; /* secret */
 	char cred[TAP_CRED_MAX + 1];		  /* secret: user:password for HTTP Basic */
 	int connect_timeout_ms, ping_interval_s, ping_timeout_s, buffer_seconds;
-	int reconnect_min_ms, reconnect_max_ms, max_taps, max_message_bytes;
+	int reconnect_min_ms, reconnect_max_ms, give_up_ms, max_taps, max_message_bytes;
+	int give_up_on_permanent_error; /* a 401, a 403 or a bad server certificate ends the tap at the first attempt */
 } tap_conf_t;
 
 /* Empty values take their defaults. Any value out of range, any unknown word, and tls-verify other than
@@ -65,6 +69,23 @@ tap_fail_t tap_fail_class(const char *lws_error);
 /* Delay before the next connect. failures counts the failed attempts in a row (>= 1). Exponential from
  * min_ms up to max_ms, REFUSED always at max_ms, with the upper half jittered by rnd. */
 uint32_t tap_backoff_ms(unsigned failures, tap_fail_t cls, uint32_t min_ms, uint32_t max_ms, uint32_t rnd);
+
+/* 1 for an error a retry cannot cure: the receiver answered 401 or 403 to the upgrade, or the server certificate
+ * failed its checks. lws_error is the text given to LWS_CALLBACK_CLIENT_CONNECTION_ERROR, http_status the
+ * handshake's HTTP status (0 if none): a 403 shares its text with a 404 or a 5xx. Not permanent: a refused
+ * subprotocol, other statuses, a peer that rejects our certificate, DNS and network errors. */
+int tap_fail_permanent(const char *lws_error, unsigned http_status);
+
+/* 1 when the receiver has been unreachable since down_since_ms for give_up_ms or more. 0 when down_since_ms is 0
+ * (reachable). give_up_ms is always set: conf and options allow no value below 1000. */
+int tap_give_up(uint64_t down_since_ms, uint64_t now_ms, int give_up_ms);
+
+/* 1 when a connection opened at open_since_ms has stayed open for TAP_STABLE_MS by now_ms. */
+int tap_stable(uint64_t open_since_ms, uint64_t now_ms);
+
+/* Start of the outage after an open connection ended at lost_ms: the old down_since_ms (0: none) when the
+ * connection was open less than TAP_STABLE_MS, else lost_ms. */
+uint64_t tap_outage_start(uint64_t down_since_ms, uint64_t open_since_ms, uint64_t lost_ms);
 
 typedef struct {
 	uint64_t start_ms;

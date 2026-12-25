@@ -521,11 +521,15 @@ class Receiver:
         self.closed_count = 0
         self.stopping = asyncio.Event()
         self.rejected_401 = 0
+        self.refused = 0
         self.token = args.token
         self.cred = args.cred
 
     def check_bearer(self, ws, request):
         """Runs before the upgrade: anything returned here replaces the 101 response."""
+        if self.args.refuse:
+            self.refused += 1
+            return ws.respond(http.HTTPStatus(self.args.refuse), "refused\n")
         if self.token is None and self.cred is None:
             return None
         scheme = "Bearer" if self.token is not None else "Basic"
@@ -592,6 +596,7 @@ class Receiver:
         return {
             "connections": [c.summary() for c in self.connections],
             "rejected_401": self.rejected_401,
+            "refused": self.refused,
             "violations_total": sum(c.violation_count for c in self.connections),
         }
 
@@ -692,6 +697,8 @@ def parse_args(argv):
     p.add_argument("--slow", type=float, default=0, metavar="F", help="read F times slower than real time")
     p.add_argument("--rcvbuf", type=int, help=f"socket receive buffer; {SMALL_RCVBUF} with --slow or --stall-after")
     p.add_argument("--no-wav", action="store_true", help="check the audio but write no WAV files (load tests)")
+    p.add_argument("--refuse", type=int, choices=(403, 404, 503), metavar="STATUS",
+                   help="answer every upgrade with this HTTP status (a 401 comes from --token-file or --cred-file)")
     p.add_argument("--max-connections", type=int, metavar="N", help="exit after N connections have closed")
     args = p.parse_args(argv)
     if args.insecure and (args.cert or args.key or args.client_ca):

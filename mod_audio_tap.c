@@ -5,6 +5,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Threads, locks and lifetime rules are in tap_ws.h and tap_reg.h. */
+#include "tap_evq.h"
 #include "tap_probe.h"
 #include "tap_proto.h"
 #include "tap_ws.h"
@@ -28,6 +29,9 @@
 #define TAPS_PER_CALL 16							  /* most taps an event on one call reaches */
 #define SHUTDOWN_BUG_MS 10000  /* Every bug must have closed by then, or the module stays loaded. */
 #define SHUTDOWN_DRAIN_MS 3000 /* stop messages and closes, then the rest is cut */
+#define EVQ_MAX_ENTRIES 4096
+#define EVQ_MAX_BYTES (16u << 20)				/* event bodies waiting, not their headers */
+#define EVQ_KEEP_EXTRA (2 * TAP_MAX_TAPS_LIMIT) /* stopped and give_up over the caps: one of each per tap */
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown);
@@ -37,7 +41,7 @@ tap_globals_t tap_globals;
 
 static const char *const subclasses[] = {
 	"audio_tap::connect", "audio_tap::connect_failed", "audio_tap::disconnect", "audio_tap::reconnect",
-	"audio_tap::overrun", "audio_tap::server_message", "audio_tap::stopped"};
+	"audio_tap::overrun", "audio_tap::server_message", "audio_tap::give_up",	"audio_tap::stopped"};
 
 /* Outside tap_globals, so a load cannot wipe state that live bugs still use. */
 static atomic_int stuck;
@@ -129,17 +133,91 @@ static void on_conference_event(switch_event_t *event)
 	switch_core_session_rwunlock(session);
 }
 
-void tap_fire(const tap_t *t, const char *what, const char *json)
-{
-	switch_event_t *event = NULL;
-	char name[64];
+/* Events wait here for event_run: switch_event_fire ends in a blocking queue push when FreeSWITCH's own queue is
+ * full, and the callers (the lws service thread among them) must never wait on that. Static, so that the stats
+ * of a stuck unload stay readable; event_start sets it up. */
+static tap_evq_t evq;
+static pthread_t evq_thread;
 
-	(void)snprintf(name, sizeof(name), "audio_tap::%s", what);
-	if (switch_event_create_subclass(&event, SWITCH_EVENT_CUSTOM, name) != SWITCH_STATUS_SUCCESS) { return; }
-	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Unique-ID", t->node.uuid);
-	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Tap-Name", t->node.name);
-	switch_event_add_body(event, "%s", json);
-	switch_event_fire(&event);
+/* The only thread that fires audio_tap:: events. No module lock is held here. */
+static void *event_run(void *arg)
+{
+	tap_evq_entry_t *e;
+
+	(void)arg;
+	while ((e = tap_evq_pop(&evq))) {
+		switch_event_t *event = NULL;
+		char name[64];
+
+		(void)snprintf(name, sizeof(name), "audio_tap::%s", e->what);
+		if (switch_event_create_subclass(&event, SWITCH_EVENT_CUSTOM, name) == SWITCH_STATUS_SUCCESS) {
+			switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Unique-ID", e->uuid);
+			switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Tap-Name", e->name);
+			if (e->reason) { switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "Reason", e->reason); }
+			if (e->state) { switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "State", e->state); }
+			switch_event_add_body(event, "%s", e->body);
+			switch_event_fire(&event);
+		}
+		free(e);
+	}
+	return NULL;
+}
+
+/* A plain pthread, as the resolvers: a FreeSWITCH thread would take a pool from the module pool. */
+static switch_status_t event_start(void)
+{
+	if (tap_evq_init(&evq, EVQ_MAX_ENTRIES, EVQ_MAX_BYTES, EVQ_KEEP_EXTRA)) { return SWITCH_STATUS_FALSE; }
+	if (pthread_create(&evq_thread, NULL, event_run, NULL)) {
+		tap_evq_destroy(&evq);
+		return SWITCH_STATUS_FALSE;
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* Fires what is queued, then ends the thread. If FreeSWITCH's queue is blocked, this waits for it. */
+static void event_stop(void)
+{
+	tap_evq_close(&evq);
+	pthread_join(evq_thread, NULL);
+	tap_evq_destroy(&evq);
+}
+
+/* Never blocks. A full queue drops the event and counts it. Only stopped and give_up may go over the caps, and
+ * only by EVQ_KEEP_EXTRA entries. */
+void tap_fire(const tap_t *t, const char *what, const char *json, const char *reason, const char *state)
+{
+	(void)tap_evq_push(&evq, what, t->node.uuid, t->node.name, json, reason, state);
+}
+
+/* audio_tap_<name>_<what> on the channel; a NULL value removes it. */
+static void set_var(switch_channel_t *channel, const tap_t *t, const char *what, const char *value)
+{
+	char var[TAP_KEY_NAME_MAX + 32];
+
+	(void)snprintf(var, sizeof(var), "audio_tap_%s_%s", t->node.name, what);
+	switch_channel_set_variable(channel, var, value);
+}
+
+void tap_set_vars(const tap_t *t, const char *state, const char *stop_reason)
+{
+	switch_core_session_t *session;
+	tap_node_t *live;
+
+	/* A retired tap must not overwrite the state a live tap of the same name has written. */
+	live = NULL;
+	if (tap_reg_is_retired(&tap_globals.reg, &t->node)) {
+		live = tap_reg_get(&tap_globals.reg, t->node.uuid, t->node.name);
+		if (live) { tap_reg_put(&tap_globals.reg, live); }
+	}
+	session = live && live != &t->node ? NULL : switch_core_session_locate(t->node.uuid);
+	if (session) {
+		switch_channel_t *channel = switch_core_session_get_channel(session);
+
+		/* "" removes the variable. */
+		if (stop_reason) { set_var(channel, t, "stop_reason", *stop_reason ? stop_reason : NULL); }
+		if (state) { set_var(channel, t, "state", state); }
+		switch_core_session_rwunlock(session);
+	}
 }
 
 /* Caller holds t->mutex. 0 if ev was dropped. */
@@ -557,12 +635,14 @@ static void remove_bug(tap_t *t)
 	switch_core_session_rwunlock(session);
 }
 
-static void request_stop(tap_t *t, const char *reason)
+/* reason is one word of the fixed list. text, if not NULL, is what the receiver and the event body get instead. */
+static void request_stop(tap_t *t, const char *reason, const char *text)
 {
 	pthread_mutex_lock(&t->mutex);
 	if (!t->stop_requested) {
 		t->stop_requested = 1;
 		(void)snprintf(t->stop_reason, sizeof(t->stop_reason), "%s", reason);
+		if (text) { (void)snprintf(t->stop_text, sizeof(t->stop_text), "%s", text); }
 	}
 	pthread_mutex_unlock(&t->mutex);
 	remove_bug(t);
@@ -754,6 +834,10 @@ static switch_status_t start_tap(switch_core_session_t *session, const char *url
 	t->connect_timeout_ms = conf->connect_timeout_ms;
 	t->reconnect_min_ms = conf->reconnect_min_ms;
 	t->reconnect_max_ms = conf->reconnect_max_ms;
+	/* options, then config, as the subprotocol */
+	t->give_up_ms = t->opt.give_up_ms ? t->opt.give_up_ms : conf->give_up_ms;
+	t->give_up_permanent =
+		t->opt.give_up_on_permanent_error_set ? t->opt.give_up_on_permanent_error : conf->give_up_on_permanent_error;
 	t->max_message_bytes = (size_t)conf->max_message_bytes;
 	tap_rx_init(&t->rx, t->max_message_bytes);
 	t->rnd = tap_mono_us() ^ (uint64_t)(uintptr_t)t;
@@ -901,6 +985,7 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "bytes_sent", (double)atomic_load(&g->bytes_sent));
 	cJSON_AddNumberToObject(o, "reconnects", (double)atomic_load(&g->reconnects));
 	cJSON_AddNumberToObject(o, "disconnects", (double)atomic_load(&g->disconnects));
+	cJSON_AddNumberToObject(o, "give_ups", (double)atomic_load(&g->give_ups));
 	cJSON_AddNumberToObject(o, "connect_failures", (double)atomic_load(&g->connect_failures));
 	cJSON_AddNumberToObject(o, "ping_timeouts", (double)atomic_load(&g->ping_timeouts));
 	cJSON_AddNumberToObject(o, "server_stops", (double)atomic_load(&g->server_stops));
@@ -909,6 +994,7 @@ static char *stats_json(void)
 	cJSON_AddNumberToObject(o, "binary_rejected", (double)atomic_load(&g->binary_rejected));
 	cJSON_AddNumberToObject(o, "server_events_dropped", (double)atomic_load(&g->server_events_dropped));
 	cJSON_AddNumberToObject(o, "events_dropped", (double)atomic_load(&g->events_dropped));
+	cJSON_AddNumberToObject(o, "event_queue_dropped", (double)atomic_load(&evq.dropped));
 	cJSON_AddNumberToObject(o, "dtmf_suppressed", (double)atomic_load(&g->dtmf_suppressed));
 	cJSON_AddNumberToObject(o, "format_errors", (double)atomic_load(&g->format_errors));
 	cJSON_AddNumberToObject(o, "mutes_applied", (double)atomic_load(&g->mutes_applied));
@@ -925,9 +1011,9 @@ static char *stats_json(void)
 		if (p) { cJSON_AddItemToObject(o, "probe", p); }
 		switch_safe_free(probe);
 	}
-	return tap_json_print(o, 27); /* the members above, probe included */
+	return tap_json_print(o, 29); /* the members above, probe included */
 #else
-	return tap_json_print(o, 26); /* the members above */
+	return tap_json_print(o, 28); /* the members above */
 #endif
 }
 
@@ -999,6 +1085,8 @@ static switch_status_t read_config(tap_conf_t *out, char *err, size_t errlen)
 		MAP("buffer-seconds", buffer_seconds),
 		MAP("reconnect-min-ms", reconnect_min_ms),
 		MAP("reconnect-max-ms", reconnect_max_ms),
+		MAP("give-up-ms", give_up_ms),
+		MAP("give-up-on-permanent-error", give_up_on_permanent_error),
 		MAP("max-taps", max_taps),
 		MAP("max-message-bytes", max_message_bytes),
 #undef MAP
@@ -1163,7 +1251,7 @@ static void tap_cmd(const char *uuid, const char *verb, char *args, switch_strea
 			stream->write_function(stream, "-ERR reason: up to 63 of A-Z a-z 0-9 _ . : -\n");
 		} else {
 			tap_reg_retire(&tap_globals.reg, &t->node);
-			request_stop(t, *why ? why : "api");
+			request_stop(t, "api", *why ? why : NULL);
 			stream->write_function(stream, "+OK\n");
 		}
 	} else if (!strcmp(verb, "pause") || !strcmp(verb, "resume")) {
@@ -1326,7 +1414,12 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 			return SWITCH_STATUS_FALSE;
 		}
 	}
+	if (event_start() != SWITCH_STATUS_SUCCESS) {
+		free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
+		return SWITCH_STATUS_FALSE;
+	}
 	if (tap_ws_start(&tap_globals.conf) != SWITCH_STATUS_SUCCESS) {
+		event_stop();
 		free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
 		return SWITCH_STATUS_FALSE;
 	}
@@ -1342,6 +1435,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_audio_tap_load)
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mod_audio_tap not loaded: cannot bind events\n");
 		unbind_events();
 		tap_ws_stop();
+		event_stop();
 		free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
 		return SWITCH_STATUS_FALSE;
 	}
@@ -1372,7 +1466,7 @@ static size_t stop_open_bugs(void)
 	n = tap_reg_get_all(&tap_globals.reg, all, TAP_MAX_TAPS_LIMIT);
 	for (i = 0; i < n; i++) {
 		if (!(atomic_load(&all[i]->released) & TAP_HOLD_BUG)) {
-			request_stop((tap_t *)all[i], "shutdown");
+			request_stop((tap_t *)all[i], "shutdown", NULL);
 			open += !(atomic_load(&all[i]->released) & TAP_HOLD_BUG);
 		}
 		tap_reg_put(&tap_globals.reg, all[i]);
@@ -1400,6 +1494,8 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_audio_tap_shutdown)
 		switch_yield(50000);
 	}
 	tap_ws_stop();
+	/* After the service thread: lws_context_destroy on this thread can still fire stopped events. */
+	event_stop();
 	free_subclasses(sizeof(subclasses) / sizeof(*subclasses));
 	tap_reg_destroy(&tap_globals.reg);
 	pthread_mutex_destroy(&tap_globals.conf_mutex);

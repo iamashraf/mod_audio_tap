@@ -146,12 +146,16 @@ static int conf_parse(const tap_conf_raw_t *raw, tap_conf_t *out, char *err, siz
 		NUM(ping_interval_s, "ping-interval-s", 15, 1, 3600) || NUM(ping_timeout_s, "ping-timeout-s", 30, 2, 7200) ||
 		NUM(buffer_seconds, "buffer-seconds", 5, 1, 60) || NUM(reconnect_min_ms, "reconnect-min-ms", 250, 50, 60000) ||
 		NUM(reconnect_max_ms, "reconnect-max-ms", 4000, 50, 600000) ||
-		NUM(max_taps, "max-taps", 200, 1, TAP_MAX_TAPS_LIMIT) ||
+		NUM(give_up_ms, "give-up-ms", 60000, 1000, 86400000) || NUM(max_taps, "max-taps", 200, 1, TAP_MAX_TAPS_LIMIT) ||
 		NUM(max_message_bytes, "max-message-bytes", 65536, 256, 1048576)) {
 		return -1;
 	}
 	if (out->ping_timeout_s <= out->ping_interval_s) {
 		return fail(err, errlen, "ping-timeout-s must be above ping-interval-s");
+	}
+	if (boolean(raw->give_up_on_permanent_error, sizeof(raw->give_up_on_permanent_error), 1,
+				&out->give_up_on_permanent_error)) {
+		return fail(err, errlen, "invalid give-up-on-permanent-error");
 	}
 	if (out->reconnect_min_ms > out->reconnect_max_ms) {
 		return fail(err, errlen, "reconnect-min-ms must not be above reconnect-max-ms");
@@ -205,6 +209,39 @@ tap_fail_t tap_fail_class(const char *e)
 		return TAP_FAIL_REFUSED;
 	}
 	return TAP_FAIL_NETWORK;
+}
+
+/* Exact strings from libwebsockets (pinned LWS_COMMIT): lib/roles/ws/client-ws.c for the handshake,
+ * lib/tls/openssl/openssl-client.c for the certificate. Anything else is not permanent. */
+int tap_fail_permanent(const char *e, unsigned http_status)
+{
+	if (!e) { return 0; }
+	if (!strcmp(e, "HS: ws upgrade unauthorized")) { return 1; } /* 401 */
+	/* every other status shares this text: only the status tells a 403 from a 404 */
+	if (!strcmp(e, "HS: ws upgrade response not 101")) { return http_status == 401 || http_status == 403; }
+	/* lws_tls_client_confirm_peer_cert, after the handshake */
+	if (!strncmp(e, "server's cert didn't look good", 30)) { return 1; }
+	if (!strncmp(e, "tls: ", 5)) {
+		/* SSL_connect failed. lws sets the verify callback's text (X509_verify_cert_error_string) when our check
+		 * of the server's certificate failed. Else OpenSSL's own error string follows, which starts "error:". */
+		return (e[5] && strncmp(e + 5, "error:", 6) != 0) || strstr(e, "certificate verify failed") != NULL;
+	}
+	return 0;
+}
+
+int tap_give_up(uint64_t down_since_ms, uint64_t now_ms, int give_up_ms)
+{
+	return down_since_ms && now_ms >= down_since_ms && now_ms - down_since_ms >= (uint64_t)give_up_ms;
+}
+
+int tap_stable(uint64_t open_since_ms, uint64_t now_ms)
+{
+	return now_ms >= open_since_ms && now_ms - open_since_ms >= TAP_STABLE_MS;
+}
+
+uint64_t tap_outage_start(uint64_t down_since_ms, uint64_t open_since_ms, uint64_t lost_ms)
+{
+	return down_since_ms && !tap_stable(open_since_ms, lost_ms) ? down_since_ms : lost_ms;
 }
 
 uint32_t tap_backoff_ms(unsigned failures, tap_fail_t cls, uint32_t min_ms, uint32_t max_ms, uint32_t rnd)

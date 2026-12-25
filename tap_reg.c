@@ -109,6 +109,16 @@ int tap_reg_retire(tap_reg_t *r, tap_node_t *n)
 	return first;
 }
 
+int tap_reg_is_retired(tap_reg_t *r, const tap_node_t *n)
+{
+	int retired;
+
+	pthread_mutex_lock(&r->mutex);
+	retired = n->retired;
+	pthread_mutex_unlock(&r->mutex);
+	return retired;
+}
+
 /* Release, so the holder's writes happen before the bit is seen. */
 void tap_reg_release(tap_node_t *n, unsigned hold)
 {
