@@ -40,6 +40,12 @@ RUN --mount=type=tmpfs,target=/usr/src \
 # Drop when FS_VERSION includes it. Outside /usr/src: the tmpfs below would hide it.
 COPY patches/freeswitch-3248.patch /tmp/flush-fix.patch
 
+# Three FreeSWITCH data races that helgrind reports (two once a module fires events from its own thread, one on a
+# session pool when a media bug is added from the API thread), and the hard mute that every media bug attach sends.
+# They touch only this test image's FreeSWITCH;
+# a module build does not need them. Drop when FS_VERSION fixes them.
+COPY patches/freeswitch-queue-size.patch patches/freeswitch-hostname.patch patches/freeswitch-pool-cleanup.patch patches/freeswitch-hard-mute.patch /tmp/
+
 # An empty conf directory keeps the vanilla config and its default passwords out.
 RUN --mount=type=tmpfs,target=/usr/src \
     : "${FS_VERSION:?build with make}" \
@@ -47,7 +53,7 @@ RUN --mount=type=tmpfs,target=/usr/src \
  && fetch /usr/src/freeswitch https://github.com/signalwire/freeswitch "$FS_COMMIT" \
  && ldconfig \
  && cd /usr/src/freeswitch \
- && git apply /tmp/flush-fix.patch \
+ && git apply /tmp/flush-fix.patch /tmp/freeswitch-queue-size.patch /tmp/freeswitch-hostname.patch /tmp/freeswitch-pool-cleanup.patch /tmp/freeswitch-hard-mute.patch \
  && { { ./bootstrap.sh -j \
         && printf '%s\n' applications/mod_commands applications/mod_conference applications/mod_dptools dialplans/mod_dialplan_xml \
              endpoints/mod_loopback endpoints/mod_sofia event_handlers/mod_event_socket formats/mod_local_stream \

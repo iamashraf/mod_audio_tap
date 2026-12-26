@@ -1,0 +1,53 @@
+SPDX-License-Identifier: Apache-2.0
+
+Not part of mod_audio_tap's MPL-2.0 code. Written for this project against FreeSWITCH v1.11.4.
+It changes libs/apr/memory/unix/fspr_pools.c, which carries the Apache License 2.0 header (Apache Software Foundation, APR).
+fspr_pool_cleanup_register and fspr_pool_cleanup_kill edit a pool's cleanup lists with no lock, while fspr_palloc takes the pool's mutex. A media bug added from the API thread (switch_core_media_bug_add, as uuid_record does) registers a cleanup on the call's session pool while the session thread registers its own, and helgrind reports a data race. The patch takes the same mutex. FreeSWITCH makes it a nested mutex (switch_core_memory.c), so fspr_palloc inside fspr_pool_cleanup_register still works.
+Containerfile applies it. Drop it when FS_VERSION includes the fix.
+Not offered upstream.
+
+diff --git a/libs/apr/memory/unix/fspr_pools.c b/libs/apr/memory/unix/fspr_pools.c
+index 9f67b7e..a6cf6c0 100644
+--- a/libs/apr/memory/unix/fspr_pools.c
++++ b/libs/apr/memory/unix/fspr_pools.c
+@@ -2021,6 +2021,10 @@ APR_DECLARE(void) fspr_pool_cleanup_register(fspr_pool_t *p, const void *data,
+ #endif /* APR_POOL_DEBUG */
+ 
+     if (p != NULL) {
++#if APR_HAS_THREADS
++        /* The same mutex fspr_palloc takes: another thread can register on this pool (a media bug added from the API thread). */
++        if (p->user_mutex) fspr_thread_mutex_lock(p->user_mutex);
++#endif
+         if (p->free_cleanups) {
+             /* reuse a cleanup structure */
+             c = p->free_cleanups;
+@@ -2033,6 +2037,9 @@ APR_DECLARE(void) fspr_pool_cleanup_register(fspr_pool_t *p, const void *data,
+         c->child_cleanup_fn = child_cleanup_fn;
+         c->next = p->cleanups;
+         p->cleanups = c;
++#if APR_HAS_THREADS
++        if (p->user_mutex) fspr_thread_mutex_unlock(p->user_mutex);
++#endif
+     }
+ }
+ 
+@@ -2048,6 +2055,9 @@ APR_DECLARE(void) fspr_pool_cleanup_kill(fspr_pool_t *p, const void *data,
+     if (p == NULL)
+         return;
+ 
++#if APR_HAS_THREADS
++    if (p->user_mutex) fspr_thread_mutex_lock(p->user_mutex);
++#endif
+     c = p->cleanups;
+     lastp = &p->cleanups;
+     while (c) {
+@@ -2067,6 +2077,9 @@ APR_DECLARE(void) fspr_pool_cleanup_kill(fspr_pool_t *p, const void *data,
+ 			c = c->next;
+ 		}
+     }
++#if APR_HAS_THREADS
++    if (p->user_mutex) fspr_thread_mutex_unlock(p->user_mutex);
++#endif
+ }
+ 
+ APR_DECLARE(void) fspr_pool_child_cleanup_set(fspr_pool_t *p, const void *data,

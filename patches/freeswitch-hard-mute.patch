@@ -1,0 +1,27 @@
+SPDX-License-Identifier: MPL-1.1
+
+Not part of mod_audio_tap's MPL-2.0 code. Written for this project against FreeSWITCH v1.11.4.
+It changes src/switch_core_media.c, which states "Version: MPL 1.1".
+switch_core_media_bug_add sends a hard mute off on every attach. With freeswitch-3248.patch applied, that message does nothing on a leg that is not muted except set a_engine->last_seq to 0 (the flush is already skipped when the mute state does not change). But it takes mod_sofia's codec_write and sofia_mutex on the caller's thread, which helgrind reports in both lock orders, and the last_seq write races with the read thread. The patch skips the message in that case. The one behaviour left out is the last_seq reset, which only feeds the autofix timing heuristic. A muted leg still gets the message.
+Containerfile applies it. Drop it when FS_VERSION includes the fix.
+Not offered upstream.
+
+diff --git a/src/switch_core_media.c b/src/switch_core_media.c
+index 760bb41..e78cef7 100644
+--- a/src/switch_core_media.c
++++ b/src/switch_core_media.c
+@@ -12394,6 +12394,14 @@ SWITCH_DECLARE(void) switch_core_media_start_udptl(switch_core_session_t *sessio
+ SWITCH_DECLARE(void) switch_core_media_hard_mute(switch_core_session_t *session, switch_bool_t on)
+ {
+ 	switch_core_session_message_t msg = { 0 };
++	switch_media_handle_t *smh = session->media_handle;
++
++	/* Unmuting a leg that is not muted changes nothing. switch_core_media_bug_add() asks for it
++	 * on every attach, and the message takes the endpoint's locks on the caller's thread. */
++	if (!on && smh && smh->engines[SWITCH_MEDIA_TYPE_AUDIO].rtp_session &&
++		!switch_rtp_test_flag(smh->engines[SWITCH_MEDIA_TYPE_AUDIO].rtp_session, SWITCH_RTP_FLAG_MUTE)) {
++		return;
++	}
+ 
+ 	msg.from = __FILE__;
+ 

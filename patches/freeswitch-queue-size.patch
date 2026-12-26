@@ -1,0 +1,31 @@
+SPDX-License-Identifier: Apache-2.0
+
+Not part of mod_audio_tap's MPL-2.0 code. Written for this project against FreeSWITCH v1.11.4.
+It changes src/switch_apr_queue.c, which carries the Apache License 2.0 header (Apache Software Foundation, from APR).
+switch_queue_size reads the queue length without its lock while the dispatch thread pops under it. Helgrind reports a data race when a module fires events from its own thread.
+Containerfile applies it. Drop it when FS_VERSION includes the fix.
+Not offered upstream.
+
+diff --git a/src/switch_apr_queue.c b/src/switch_apr_queue.c
+index 3fddf00..6f408f0 100644
+--- a/src/switch_apr_queue.c
++++ b/src/switch_apr_queue.c
+@@ -229,10 +229,16 @@ fspr_status_t switch_apr_queue_trypush(switch_apr_queue_t *queue, void *data)
+ }
+ 
+ /**
+- * not thread safe
++ * Takes the queue lock: pop and push change nelts under it.
+  */
+ unsigned int switch_apr_queue_size(switch_apr_queue_t *queue) {
+-    return queue->nelts;
++    unsigned int size;
++
++    fspr_thread_mutex_lock(queue->one_big_mutex);
++    size = queue->nelts;
++    fspr_thread_mutex_unlock(queue->one_big_mutex);
++
++    return size;
+ }
+ 
+ /**

@@ -1,0 +1,30 @@
+SPDX-License-Identifier: MPL-1.1
+
+Not part of mod_audio_tap's MPL-2.0 code. Written for this project against FreeSWITCH v1.11.4.
+It changes src/switch_core.c, which state "Version: MPL 1.1".
+check_ip rewrites runtime.hostname on every run while switch_core_get_hostname returns it with no lock. Helgrind reports a data race against any thread that creates an event. The patch writes it only when the name changes.
+Containerfile applies it. Drop it when FS_VERSION includes the fix.
+Not offered upstream.
+
+diff --git a/src/switch_core.c b/src/switch_core.c
+index 515bab3..43d62ed 100644
+--- a/src/switch_core.c
++++ b/src/switch_core.c
+@@ -138,9 +138,16 @@ static void check_ip(void)
+ 	int mask = 0;
+ 	switch_status_t check6, check4;
+ 	switch_event_t *event;
++	char new_hostname[sizeof(runtime.hostname)] = "";
+ 	char *hostname = switch_core_get_variable("hostname");
+ 
+-	gethostname(runtime.hostname, sizeof(runtime.hostname));
++	gethostname(new_hostname, sizeof(new_hostname));
++	new_hostname[sizeof(new_hostname) - 1] = '\0';
++
++	/* switch_core_get_hostname() returns runtime.hostname with no lock: write it only when it changes. */
++	if (strcmp(new_hostname, runtime.hostname)) {
++		switch_copy_string(runtime.hostname, new_hostname, sizeof(runtime.hostname));
++	}
+ 
+ 	if (zstr(hostname)) {
+ 		switch_core_set_variable("hostname", runtime.hostname);
