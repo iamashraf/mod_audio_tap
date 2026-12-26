@@ -38,7 +38,7 @@ Mute silencing trusts `conference::maintenance` events. It does not check where 
 
 ### Network attacker
 
-- TLS as in the [README](README.md#tls-and-authentication): 1.2 or later, checks always on, `ws://` only with `allow-insecure`. TLS 1.2 offers only ECDHE with an AEAD cipher, so every session has forward secrecy.
+- TLS as in the [TLS guide](docs/TLS.md): 1.2 or later, checks always on, `ws://` only with `allow-insecure`. TLS 1.2 offers only ECDHE with an AEAD cipher, so every session has forward secrecy.
 - For `wss://` to an IPv6 address, the module checks the leaf certificate against that address itself, because libwebsockets checks the cut name `[`. The leaf must name the exact address, whatever that cut check said. Every other check stays.
 - Redirects are not followed, so a token never follows one.
 - The receiver must select the offered subprotocol, or the attempt is refused and retried.
