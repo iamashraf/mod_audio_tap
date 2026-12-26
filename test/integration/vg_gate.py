@@ -299,8 +299,29 @@ def locate_order(r):
             and all(only_calls(s, "switch_core_session_perform_locate") for _, s in r.causes))
 
 
+def locate_reads_state(r):
+    """The lock-free state read inside switch_core_session_read_lock, reached through a module's locate, against a
+    write of channel->state by FreeSWITCH."""
+    if not race(r) or r.size() != 4:
+        return False
+    stacks = [f for _, f in r.causes]
+    reads = [f for f in stacks if f[0].fn == "switch_channel_get_state" and f[0].line == 2244
+             and has(f, "switch_core_session_read_lock", "switch_core_session_perform_locate")
+             and only_calls(f, "switch_core_session_perform_locate")]
+    writes = [f for f in stacks if f[0].fn in ("careful_set", "switch_channel_perform_hangup")
+              and not any(x.ours for x in f)]
+    return len(stacks) == 2 and len(reads) == 1 and len(writes) == 1
+
+
 # Each rule: (name, why, test(report, srcdir)).
 KNOWN = [
+    ("locate-reads-state",
+     "A FreeSWITCH core race, not a module one: switch_core_session_read_lock (under switch_core_session_locate) "
+     "tests the channel state with no lock, and the session thread (careful_set) or a hangup writes it under the "
+     "channel's own locks. Nothing orders the two, and the state only moves forward, so a stale read can only let "
+     "the tryrdlock and the SSF_DESTROYED test decide a moment early. Every locate from another thread races "
+     "the same way (a stock uuid_record or uuid_setvar does); the module only calls the public locate.",
+     lambda r, src: locate_reads_state(r)),
     ("c11-atomic",
      "Both sides are C11 atomic operations in our code (tap_reg.c wake stack, ws.running). Helgrind does not "
      "model C11 atomics, which on arm64 are plain loads and stores with ordering.",

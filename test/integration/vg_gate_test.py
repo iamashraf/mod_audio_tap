@@ -201,6 +201,31 @@ def line_race(a, b):
         "This conflicts with a previous write of size 4 by thread #2", f"two tap_x.c {b}") + SEP + END
 
 
+# real (final1/fin-8): locate's state read in read_lock against careful_set on the session thread
+STATE_READ = ("switch_channel_get_state switch_channel.c 2244", "switch_core_session_read_lock switch_core_rwlock.c 89",
+              "switch_core_session_perform_locate switch_core_session.c 135")
+STATE_ALLOC = stack(" Address 0x8f79658 is 360 bytes inside a block of size 8,192 alloc'd", "malloc vg_replace_malloc.c 446",
+                    "switch_core_session_request_uuid switch_core_session.c 2445")
+
+
+def state_race(read, write):
+    return (SEP + stack("Possible data race during read of size 4 at 0x8F79658 by thread #15", *read)
+            + stack("This conflicts with a previous write of size 4 by thread #22", *write) + STATE_ALLOC)
+
+
+CARE = ("careful_set switch_channel.c 2344", "switch_core_session_run switch_core_state_machine.c 607")
+STATE = state_race(STATE_READ + ("tap_set_vars mod_audio_tap.c 212", "finish tap_ws.c 522"), CARE)
+STATE_HANGUP = state_race(STATE_READ + ("tap_set_vars mod_audio_tap.c 212",),
+                          ("switch_channel_perform_hangup switch_channel.c 3422", "switch_ivr_kill_uuid switch_ivr.c 1000"))
+# synthetic: the same read, but the module writes the state
+STATE_OURS = state_race(STATE_READ + ("tap_set_vars mod_audio_tap.c 212",), ("tick tap_ws.c 1380",))
+# synthetic: the state read reached through a module call placed below locate
+STATE_BELOW = state_race(("switch_channel_get_state switch_channel.c 2244", "switch_core_session_read_lock switch_core_rwlock.c 89",
+                          "tap_set_vars mod_audio_tap.c 212", "switch_core_session_perform_locate switch_core_session.c 135"), CARE)
+# synthetic: a read of the state by the module itself
+STATE_MODULE_READ = state_race(("tap_state tap_ws.c 300",), CARE)
+
+
 # real (m2 helgrind run): the session thread reads its flags word while a stop removes the bug on the API thread
 SESSION_ALLOC = stack(" Address 0xdb1c260 is 80 bytes inside a block of size 36,864 alloc'd",
                       "malloc vg_replace_malloc.c 446",
@@ -301,6 +326,11 @@ CASES = [
     ("wake_next handoff passes", line_race(4, 5), 0),
     ("wake_next line with a second access fails", line_race(11, 5), 1),
     ("wake_next line with another member fails", line_race(12, 5), 1),
+    ("locate's state read against careful_set passes", HELGRIND + STATE + SEP + END, 0),
+    ("locate's state read against a hangup write passes", HELGRIND + STATE_HANGUP + SEP + END, 0),
+    ("locate's state read against a module write fails", HELGRIND + STATE_OURS + SEP + END, 1),
+    ("state read with a module frame below locate fails", HELGRIND + STATE_BELOW + SEP + END, 1),
+    ("module's own state read fails", HELGRIND + STATE_MODULE_READ + SEP + END, 1),
     ("session flags word on the session thread passes", HELGRIND + FLAGS + SEP + END, 0),
     ("session flags word written by the module fails", HELGRIND + FLAGS_OURS + SEP + END, 1),
     ("module tryrdlock against an API read lock passes", HELGRIND + MODULE_TRY + SEP + END, 0),
