@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 ARG FS_BASE=freeswitch
-ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:ce37a7687975666b0c8a9df65d81d466f03c8bc7296f4e1d36ecc5e4a592e0e7
+ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 FROM ${DEBIAN} AS freeswitch
 ARG FS_VERSION
